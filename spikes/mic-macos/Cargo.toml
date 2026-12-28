@@ -1,0 +1,17 @@
+[package]
+name = "mic-macos-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+default-run = "micspike"
+
+# Standalone: this spike must never join the main workspace.
+[workspace]
+
+[dependencies]
+block2 = "0.6.2"
+cpal = "0.18.2"
+libc = "0.2"
+objc2 = "0.6.5"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
