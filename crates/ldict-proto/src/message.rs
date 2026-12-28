@@ -1,0 +1,120 @@
+//! Messages exchanged by `ldict` and `ldictd`.
+//!
+//! One connection carries one command. The client sends one [`Request`] and
+//! reads [`Reply`] values up to the terminal one:
+//!
+//! | Request | Replies | Terminal |
+//! |---|---|---|
+//! | `Listen` | `Event`, any number | `Event(End)` |
+//! | `Stop`, `Cancel` | | `Done` |
+//! | `Status` | | `Status` |
+//! | any, or unreadable | | `Error` |
+//!
+//! A `listen` that was understood is always refused with an `End`, so that
+//! the consumers of `jsonl` see it; it gets an `Error` only if the request
+//! cannot be read, for example because of its version.
+//!
+//! The client keeps the connection of a `listen` open for the whole session:
+//! closing it cancels the session. If the connection ends before the terminal
+//! reply, the daemon died.
+//!
+//! New commands and fields are added here, together with a new
+//! [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION); there is no negotiation.
+
+use std::num::NonZeroU64;
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::{ErrorKind, ListenEvent, SessionId};
+
+/// A command sent by the CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Request {
+    /// Start a session and stream its events.
+    Listen(ListenRequest),
+    /// End the session and let its `listen` return the text.
+    Stop {
+        /// Only this session, or whichever is in progress.
+        session_id: Option<SessionId>,
+    },
+    /// End the session and discard its text.
+    Cancel {
+        /// Only this session, or whichever is in progress.
+        session_id: Option<SessionId>,
+    },
+    /// Describe the daemon.
+    Status,
+}
+
+/// Parameters of a session. `None` means the default of the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenRequest {
+    /// Id of the session; the CLI generates one if the caller did not.
+    pub session_id: SessionId,
+    /// PID of the CLI process, reported by `status`.
+    pub client_pid: u32,
+    /// Stop keywords, as written by the caller. May be empty.
+    pub stop_keywords: Vec<String>,
+    /// Leave the stop keyword in the text.
+    pub keep_keyword: bool,
+    /// Absolute path of a GGUF file.
+    pub model: Option<String>,
+    /// Maximum duration of the session, in milliseconds of audio.
+    pub max_duration_ms: Option<NonZeroU64>,
+    /// End the session if nobody speaks for this long, in milliseconds of
+    /// audio. Without a value the check is off.
+    pub no_speech_timeout_ms: Option<NonZeroU64>,
+}
+
+/// An answer of the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", content = "data", rename_all = "snake_case")]
+pub enum Reply {
+    /// Something happened in the session of this `listen`.
+    Event(ListenEvent),
+    /// The command was accepted. For `stop` the text may still be on its way
+    /// to the caller of `listen`.
+    Done,
+    /// Answer to `status`.
+    Status(StatusReport),
+    /// The command failed, or could not be read.
+    Error {
+        /// Class of the error; decides the exit code.
+        error_kind: ErrorKind,
+        /// Explanation for a person.
+        message: String,
+    },
+}
+
+/// State of the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusReport {
+    /// The session in progress, if any.
+    pub session: Option<SessionStatus>,
+    /// Whether a model is in memory.
+    pub model: ModelState,
+}
+
+/// The session in progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionStatus {
+    /// Id of the session.
+    pub id: SessionId,
+    /// PID of the process that started it.
+    pub client_pid: u32,
+    /// Time since it started, in milliseconds.
+    pub age_ms: u64,
+}
+
+/// Whether a model is in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelState {
+    /// No model.
+    Unloaded,
+    /// A load is in progress.
+    Loading,
+    /// Ready to transcribe.
+    Loaded,
+}

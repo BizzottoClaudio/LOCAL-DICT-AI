@@ -1,0 +1,29 @@
+//! What crosses a process boundary: the private protocol between `ldict` and
+//! `ldictd`, and the parts of it that the CLI republishes as its public
+//! contract.
+//!
+//! | Module | Stability |
+//! |---|---|
+//! | [`event`] | Public: printed verbatim by `ldict listen --format jsonl` |
+//! | [`exit`] | Public: the exit codes of `ldict` |
+//! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`] |
+//! | [`codec`] | Private, except that the version stays readable by every version |
+//!
+//! This crate is the base of the workspace. It performs no I/O.
+
+pub mod codec;
+pub mod event;
+pub mod exit;
+pub mod message;
+
+pub use event::{CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, SessionId, StopReason};
+pub use exit::ExitCode;
+pub use message::{ListenRequest, ModelState, Reply, Request, SessionStatus, StatusReport};
+
+/// Version of the private protocol. Bump it on every incompatible change to
+/// [`message`] or [`event`]; peers with different versions refuse to talk.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Sample rate of all audio in the workspace. Audio is always mono `f32`, so
+/// one sample is one unit of session time.
+pub const SAMPLE_RATE_HZ: u32 = 16_000;
