@@ -1,0 +1,17 @@
+target/
+.DS_Store
+
+# Never in the repository: models, audio, voice corpus, certificates and keys.
+*.gguf
+*.gguf.part
+*.wav
+*.flac
+*.m4a
+*.mp3
+/corpus/
+*.cer
+*.crt
+*.key
+*.p12
+*.pem
+*.pfx
