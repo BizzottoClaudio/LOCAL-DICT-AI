@@ -13,7 +13,7 @@ workspace = true
 thiserror.workspace = true
 
 [target."cfg(unix)".dependencies]
-rustix = { workspace = true, features = ["fs", "net", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { workspace = true, features = [
@@ -28,3 +28,8 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target."cfg(unix)".dev-dependencies]
+# Undoes what the Rust runtime does to SIGPIPE, to test that writes never
+# depend on it.
+sigpipe = "0.1.3"
