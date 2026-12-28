@@ -24,6 +24,6 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 02 spike permesso microfono | Mac | - | integrata; mancano le prove dell'utente |
 | 03 spike runtime Windows | PC-HOME | - | in corso |
 | 04 normalizzatore, matcher, segmentatore | Mac | 01 | in corso |
-| 05 macchina a stati | Mac | 01 | in corso |
+| 05 macchina a stati | Mac | 01 | integrata |
 | 06 codec e socket Unix | Mac | 01 | in corso |
 | 07 named pipe Windows | PC-HOME | 01 | in corso |
