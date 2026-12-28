@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -34,14 +34,10 @@ jobs:
         run: cargo test --workspace --locked
 
   # The repository is private and these minutes cost more, so they run only on
-  # main and on request: from the Actions page (once this file is on main), or
-  # by pushing the commit to a branch whose name ends in "--full-ci".
+  # main and on request: `gh workflow run ci.yml --ref <branch>`.
   desktop:
     name: ${{ matrix.name }}
-    if: >-
-      github.ref == 'refs/heads/main' ||
-      github.event_name == 'workflow_dispatch' ||
-      endsWith(github.ref, '--full-ci')
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
