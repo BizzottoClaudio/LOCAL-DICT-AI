@@ -1,0 +1,470 @@
+//! The daemon with the in-memory transport: what the black-box tests in
+//! `tests/` cannot provoke from outside.
+
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::thread::JoinHandle;
+
+use ldict_engine::scripted::{
+    DecodeStep, EngineCall, EngineLog, Gate, LoadStep, ManualClock, ScriptedEngine, ScriptedSource,
+    ScriptedVad, SourceProbe, SourceStep,
+};
+use ldict_engine::{CancelToken, LoadError, Model, TranscribeError, VadError};
+use ldict_ipc::memory::MemoryTransport;
+use ldict_ipc::{Connection, Transport};
+use ldict_proto::codec::{Decoder, encode};
+use ldict_proto::{ExitCode, ModelState, SessionId};
+
+use super::*;
+
+/// 100 ms.
+const FRAME: u32 = 1_600;
+const MODEL: &str = if cfg!(windows) {
+    r"C:\model.gguf"
+} else {
+    "/model.gguf"
+};
+
+/// Frames of audio.
+fn audio(frames: usize) -> SourceStep {
+    SourceStep::Silence(frames * FRAME as usize)
+}
+
+/// A running daemon.
+struct Running {
+    transport: MemoryTransport,
+    shutdown: ShutdownHandle,
+    clock: Arc<ManualClock>,
+    thread: JoinHandle<io::Result<()>>,
+}
+
+impl Running {
+    /// One second of speech, a pause, then whatever comes `after` it.
+    fn dictating(engine: ScriptedEngine, after: &[SourceStep]) -> (Self, SourceProbe, EngineLog) {
+        let source = ScriptedSource::new([audio(20)].into_iter().chain(after.iter().cloned()));
+        let (probe, log) = (source.probe(), engine.log());
+        let vad = ScriptedVad::new(FRAME, &[(1.0, 10), (0.0, 10), (1.0, 10)]);
+        let daemon = Self::start(Box::new(source), Box::new(vad), Box::new(engine), |_| ());
+        (daemon, probe, log)
+    }
+
+    fn start(
+        source: Box<dyn AudioSource>,
+        vad: Box<dyn Vad>,
+        engine: Box<dyn Engine>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
+        let clock = Arc::new(ManualClock::new());
+        let mut settings = Settings {
+            session: SessionConfig::default(),
+            segmenter: SegmenterConfig::new(FRAME),
+            decode: DecodeOptions::default(),
+            model: Some(MODEL.into()),
+            config_file: "config.toml".into(),
+            write_timeout: Duration::from_secs(60),
+        };
+        adjust(&mut settings);
+        let backends = Backends {
+            source,
+            vad,
+            engine,
+            clock: clock.clone(),
+        };
+        let transport = MemoryTransport::with_capacity(512);
+        let listener = transport.bind().unwrap();
+        let daemon = Daemon::new(backends, settings);
+        let shutdown = daemon.shutdown_handle();
+        let waker = transport.clone();
+        let thread = thread::spawn(move || {
+            daemon.run(listener, || {
+                let _ = waker.connect(Duration::ZERO);
+            })
+        });
+        Self {
+            transport,
+            shutdown,
+            clock,
+            thread,
+        }
+    }
+
+    fn send(&self, line: &[u8]) -> Client {
+        let mut connection = self.transport.connect(Duration::ZERO).unwrap();
+        connection.writer.write_all(line).unwrap();
+        Client {
+            connection,
+            decoder: Decoder::new(),
+            pending: Vec::new().into_iter(),
+        }
+    }
+
+    fn request(&self, request: &Request) -> Client {
+        self.send(&encode(request))
+    }
+
+    fn listen(&self) -> Client {
+        self.listen_with(|_| ())
+    }
+
+    fn listen_with(&self, adjust: impl FnOnce(&mut ListenRequest)) -> Client {
+        let mut request = ListenRequest {
+            session_id: SessionId("test".into()),
+            client_pid: 7,
+            stop_keywords: vec!["fine dettatura".into()],
+            keep_keyword: false,
+            model: None,
+            max_duration_ms: None,
+            no_speech_timeout_ms: None,
+        };
+        adjust(&mut request);
+        self.request(&Request::Listen(request))
+    }
+
+    fn status(&self) -> StatusReport {
+        match self.request(&Request::Status).next() {
+            Some(Reply::Status(status)) => status,
+            other => panic!("not a status: {other:?}"),
+        }
+    }
+
+    fn cancel(&self) {
+        let reply = self.request(&Request::Cancel { session_id: None }).next();
+        assert_eq!(reply, Some(Reply::Done));
+    }
+
+    fn stop(self) {
+        self.shutdown.shut_down();
+        self.thread.join().unwrap().unwrap();
+    }
+}
+
+/// Iterates over the replies until the daemon closes the connection.
+struct Client {
+    connection: Connection,
+    decoder: Decoder<Reply>,
+    pending: std::vec::IntoIter<Result<Reply, ldict_proto::codec::DecodeError>>,
+}
+
+impl Iterator for Client {
+    type Item = Reply;
+
+    fn next(&mut self) -> Option<Reply> {
+        loop {
+            if let Some(reply) = self.pending.next() {
+                return Some(reply.unwrap());
+            }
+            let mut buffer = [0; 100];
+            let count = self.connection.reader.read(&mut buffer).unwrap();
+            if count == 0 {
+                return None;
+            }
+            self.pending = self.decoder.feed(&buffer[..count]).into_iter();
+        }
+    }
+}
+
+impl Client {
+    /// The final event, and the exit code it leads to.
+    fn end(self) -> (End, ExitCode) {
+        let Some(Reply::Event(ListenEvent::End(end))) = self.last() else {
+            panic!("the session has no end");
+        };
+        let code = end.exit_code();
+        (end, code)
+    }
+}
+
+/// Polls something that another thread is about to do.
+fn eventually(condition: impl Fn() -> bool) {
+    for _ in 0..2_000 {
+        if condition() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("it never happened");
+}
+
+#[test]
+fn keyword_ends_the_session_and_the_model_stays_loaded() {
+    let engine = ScriptedEngine::new([
+        DecodeStep::text("Ciao a tutti. Fine dettatura."),
+        DecodeStep::text("Fine dettatura."),
+    ]);
+    let (daemon, microphone, log) = Running::dictating(engine, &[]);
+
+    let (end, code) = daemon.listen().end();
+    assert_eq!((&*end.text, code), ("Ciao a tutti.", ExitCode::Success));
+    let (end, code) = daemon.listen().end();
+    assert_eq!((&*end.text, code), ("", ExitCode::Success));
+
+    eventually(|| !microphone.is_open());
+    assert_eq!(microphone.times_opened(), 2);
+    let status = daemon.status();
+    assert_eq!((status.session, status.model), (None, ModelState::Loaded));
+    let loads = log.calls();
+    let loads = loads.iter().filter(|c| matches!(c, EngineCall::Load(_)));
+    assert_eq!(loads.count(), 1);
+    daemon.stop();
+}
+
+#[test]
+fn status_describes_the_session_and_its_age() {
+    let (daemon, _, _) = Running::dictating(ScriptedEngine::new([DecodeStep::hang()]), &[]);
+    let mut client = daemon.listen();
+    client.next().unwrap();
+    daemon.clock.advance(Duration::from_millis(1_500));
+    let session = daemon.status().session.unwrap();
+    assert_eq!(session.id.0, "test");
+    assert_eq!((session.client_pid, session.age_ms), (7, 1_500));
+    daemon.cancel();
+    daemon.stop();
+}
+
+#[test]
+fn unusable_model_choices_are_refused_without_opening_the_microphone() {
+    let source = ScriptedSource::new([]);
+    let microphone = source.probe();
+    let daemon = Running::start(
+        Box::new(source),
+        Box::new(ScriptedVad::new(FRAME, &[])),
+        Box::new(ScriptedEngine::new([])),
+        |settings| settings.model = None,
+    );
+    let (end, code) = daemon.listen().end();
+    assert_eq!(code, ExitCode::Model);
+    let StopReason::Error { message, .. } = end.reason else {
+        panic!("not an error");
+    };
+    assert!(message.contains("config.toml"), "{message}");
+
+    let relative = daemon.listen_with(|request| request.model = Some("model.gguf".into()));
+    assert_eq!(relative.end().1, ExitCode::Usage);
+    let mute = daemon.listen_with(|request| request.stop_keywords = vec!["…".into()]);
+    assert_eq!(mute.end().1, ExitCode::Usage);
+    assert_eq!(microphone.times_opened(), 0);
+    daemon.stop();
+}
+
+#[test]
+fn unreadable_requests_are_refused_as_a_protocol_mismatch() {
+    let (daemon, _, _) = Running::dictating(ScriptedEngine::new([]), &[]);
+    for line in [
+        &b"{\"v\":999,\"body\":{\"command\":\"status\"}}\n"[..],
+        b"GET / HTTP/1.1\r\n",
+        b"\xff\xfe\n",
+    ] {
+        let replies: Vec<Reply> = daemon.send(line).collect();
+        assert!(
+            matches!(
+                &replies[..],
+                [Reply::Error {
+                    error_kind: ErrorKind::ProtocolMismatch,
+                    ..
+                }]
+            ),
+            "{replies:?}"
+        );
+    }
+    daemon.stop();
+}
+
+#[test]
+fn idle_model_is_unloaded_by_the_clock() {
+    let engine = ScriptedEngine::new([DecodeStep::text("fine dettatura")]);
+    let (daemon, _, log) = Running::dictating(engine, &[]);
+    daemon.listen().end();
+    daemon.clock.advance(Duration::from_secs(60 * 60 - 1));
+    assert_eq!(daemon.status().model, ModelState::Loaded);
+    daemon.clock.advance(Duration::from_secs(1));
+    assert_eq!(daemon.status().model, ModelState::Unloaded);
+    eventually(|| log.calls().last() == Some(&EngineCall::Unload));
+    daemon.stop();
+}
+
+#[test]
+fn capture_and_control_go_on_while_a_load_never_ends() {
+    let engine = ScriptedEngine::new([]).with_loads([LoadStep::succeed().after(&Gate::new())]);
+    let (daemon, microphone, _) = Running::dictating(engine, &[]);
+    for session in 1..=3 {
+        let mut client = daemon.listen();
+        assert!(matches!(
+            client.next(),
+            Some(Reply::Event(ListenEvent::Ready { .. }))
+        ));
+        assert_eq!(daemon.status().model, ModelState::Loading);
+        daemon.cancel();
+        assert_eq!(client.end().1, ExitCode::Cancelled);
+        eventually(|| !microphone.is_open());
+        assert_eq!(microphone.times_opened(), session);
+    }
+    // The shutdown does not wait for the load either, beyond its grace.
+    daemon.stop();
+}
+
+#[test]
+fn a_session_too_far_behind_the_engine_ends_as_an_audio_fault() {
+    let gate = Gate::new();
+    let frames = run::MAX_WAITING_SAMPLES / FRAME as usize + 100;
+    let engine = ScriptedEngine::new(vec![DecodeStep::text("parole"); 100])
+        .with_loads([LoadStep::succeed().after(&gate)]);
+    let source = ScriptedSource::new([audio(frames), audio(frames)]);
+    let microphone = source.probe();
+    let vad = ScriptedVad::new(FRAME, &[(1.0, 2 * frames)]);
+    let daemon = Running::start(
+        Box::new(source.with_block(FRAME as usize)),
+        Box::new(vad),
+        Box::new(engine),
+        |settings| settings.session.default_max_duration = Duration::from_secs(1_000_000),
+    );
+    let client = daemon.listen();
+    eventually(|| microphone.times_opened() == 1 && !microphone.is_open());
+    // What was captured is not lost.
+    gate.open();
+    let (end, code) = client.end();
+    assert_eq!(code, ExitCode::AudioFault);
+    assert!(end.text.starts_with("parole parole"), "{}", end.text);
+    daemon.stop();
+}
+
+/// A detector that works for a while.
+struct Faulty {
+    vad: ScriptedVad,
+    calls_left: usize,
+    panics: bool,
+}
+
+impl Vad for Faulty {
+    fn frame_samples(&self) -> u32 {
+        self.vad.frame_samples()
+    }
+
+    fn feed(&mut self, samples: &[f32]) -> Result<Vec<f32>, VadError> {
+        if self.calls_left == 0 {
+            assert!(!self.panics, "scripted panic");
+            return Err(VadError("scripted failure".into()));
+        }
+        self.calls_left -= 1;
+        self.vad.feed(samples)
+    }
+
+    fn reset(&mut self) {
+        self.vad.reset();
+    }
+}
+
+#[test]
+fn failed_voice_detection_returns_the_text_so_far() {
+    for panics in [false, true] {
+        let source = ScriptedSource::new([audio(100)]).with_block(FRAME as usize);
+        let microphone = source.probe();
+        let vad = Faulty {
+            vad: ScriptedVad::new(FRAME, &[(1.0, 5), (0.0, 10), (1.0, 50)]),
+            calls_left: 20,
+            panics,
+        };
+        let engine = ScriptedEngine::new([DecodeStep::text("uno"), DecodeStep::text("due")]);
+        let daemon = Running::start(Box::new(source), Box::new(vad), Box::new(engine), |_| ());
+        let (end, code) = daemon.listen().end();
+        assert_eq!((&*end.text, code), ("uno due", ExitCode::AudioFault));
+        eventually(|| !microphone.is_open());
+        assert_eq!(daemon.status().session, None);
+        daemon.stop();
+    }
+}
+
+/// An engine whose first model breaks when it is cancelled, instead of
+/// reporting a cancellation.
+struct Fragile {
+    inner: ScriptedEngine,
+    fragile: bool,
+}
+
+struct FragileModel(Box<dyn Model>);
+
+impl Engine for Fragile {
+    fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
+        let model = self.inner.load(path)?;
+        if std::mem::take(&mut self.fragile) {
+            return Ok(Box::new(FragileModel(model)));
+        }
+        Ok(model)
+    }
+}
+
+impl Model for FragileModel {
+    fn transcribe(
+        &mut self,
+        samples: &[f32],
+        options: &DecodeOptions,
+        cancel: &CancelToken,
+    ) -> Result<String, TranscribeError> {
+        let outcome = self.0.transcribe(samples, options, cancel);
+        assert!(outcome.is_ok(), "scripted panic");
+        outcome
+    }
+}
+
+#[test]
+fn model_broken_by_a_cancellation_is_not_used_again() {
+    let inner = ScriptedEngine::new([DecodeStep::hang(), DecodeStep::text("fine dettatura")]);
+    let log = inner.log();
+    let engine = Fragile {
+        inner,
+        fragile: true,
+    };
+    let daemon = Running::start(
+        Box::new(ScriptedSource::new([audio(20)])),
+        Box::new(ScriptedVad::new(FRAME, &[(1.0, 10)])),
+        Box::new(engine),
+        |_| (),
+    );
+    let hanging = daemon.listen();
+    let is_decode = |call: &EngineCall| matches!(call, EngineCall::Transcribe { .. });
+    eventually(|| log.calls().iter().any(is_decode));
+    daemon.cancel();
+    assert_eq!(hanging.end().1, ExitCode::Cancelled);
+
+    assert_eq!(daemon.listen().end().1, ExitCode::Success);
+    let calls: Vec<EngineCall> = log.calls().into_iter().filter(|c| !is_decode(c)).collect();
+    assert_eq!(
+        calls,
+        [
+            EngineCall::Load(MODEL.into()),
+            EngineCall::Unload,
+            EngineCall::Load(MODEL.into()),
+        ]
+    );
+    daemon.stop();
+}
+
+#[test]
+fn shutdown_returns_the_partial_text_and_closes_everything() {
+    let gate = Gate::new();
+    let engine = ScriptedEngine::new([DecodeStep::text("prima parte")]);
+    let (daemon, microphone, log) = Running::dictating(engine, &[SourceStep::Wait(gate)]);
+    let mut client = daemon.listen();
+    client
+        .by_ref()
+        .find(|reply| matches!(reply, Reply::Event(ListenEvent::Segment { .. })))
+        .unwrap();
+    let transport = daemon.transport.clone();
+    daemon.stop();
+
+    let (end, code) = client.end();
+    assert_eq!((&*end.text, code), ("prima parte", ExitCode::Internal));
+    assert!(!microphone.is_open());
+    assert_eq!(log.calls().last(), Some(&EngineCall::Unload));
+    assert!(transport.connect(Duration::ZERO).is_err());
+}
+
+#[test]
+fn silent_connections_do_not_hold_the_shutdown() {
+    let (daemon, _, _) = Running::dictating(ScriptedEngine::new([]), &[]);
+    let _silent = daemon.send(b"");
+    let _incomplete = daemon.send(b"{\"v\":");
+    daemon.status();
+    let start = std::time::Instant::now();
+    daemon.stop();
+    assert!(start.elapsed() < SHUTDOWN_GRACE);
+}

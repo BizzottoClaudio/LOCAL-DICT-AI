@@ -9,8 +9,20 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `--script`, for the black-box tests in `tests/`. Never in a build that is
+# used for real.
+scripted = ["dep:serde_json"]
+
 [dependencies]
+ctrlc.workspace = true
+env_logger.workspace = true
 ldict-core.workspace = true
 ldict-engine.workspace = true
 ldict-ipc.workspace = true
 ldict-proto.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+toml.workspace = true

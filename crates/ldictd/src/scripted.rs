@@ -1,0 +1,379 @@
+//! Black-box tests: `ldictd --script <file>` replaces microphone, voice
+//! detector, engine and clock with the ones of [`ldict_engine::scripted`].
+//!
+//! The file is a [`Script`] in JSON. The daemon stays in the foreground and:
+//!
+//! - writes to stdout one line for each thing worth observing: `listening`,
+//!   `opened`, `closed`, `load <path>`, `decode <language> <samples>`,
+//!   `unload`. Loads and decodes are reported when they start;
+//! - reads commands from stdin, one per line: `open <gate>`,
+//!   `advance <milliseconds>` for the clock, which is otherwise still. The end
+//!   of stdin asks for a shutdown, so a test that dies does not leave daemons
+//!   behind.
+//!
+//! Compiled only with the feature `scripted`, off by default: a daemon that
+//! is really used cannot be made to do any of this.
+
+use std::collections::{HashMap, VecDeque};
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use ldict_engine::scripted::{
+    DecodeStep, Gate, LoadStep, ManualClock, ScriptedEngine, ScriptedSource, ScriptedVad,
+    SourceStep,
+};
+use ldict_engine::{
+    AudioFault, AudioSink, AudioSource, CancelToken, Capture, DecodeOptions, Engine, LoadError,
+    Model, OpenError, TranscribeError, Vad, VadError,
+};
+use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
+use serde::Deserialize;
+
+use crate::WRITE_TIMEOUT;
+use crate::daemon::{Backends, ShutdownHandle};
+
+/// Duration of a frame of the detector: every step lasts a multiple of it.
+const FRAME_MS: usize = 10;
+const SAMPLES_PER_MS: usize = SAMPLE_RATE_HZ as usize / 1000;
+
+/// What will happen. Gates are named by the script and start closed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Script {
+    write_timeout_ms: Option<u64>,
+    /// One for each time the microphone is opened; the last one is repeated.
+    sessions: Vec<Session>,
+    /// One for each load; those not listed succeed.
+    #[serde(default)]
+    loads: Vec<Load>,
+    /// One for each decoded segment; those not listed fail.
+    #[serde(default)]
+    decodes: Vec<Decode>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Session {
+    /// Holds the opening of the microphone.
+    open_after: Option<String>,
+    open_error: Option<ScriptedOpenError>,
+    /// After the last one, the microphone stays open and mute.
+    #[serde(default)]
+    steps: Vec<Step>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ScriptedOpenError {
+    Denied,
+    NotDetermined,
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Step {
+    /// Milliseconds.
+    Speech(usize),
+    /// Milliseconds.
+    Silence(usize),
+    /// Nothing until this gate opens.
+    Wait(String),
+    Fail(ScriptedFault),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScriptedFault {
+    DeviceLost,
+    Stalled,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Load {
+    after: Option<String>,
+    fail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decode {
+    after: Option<String>,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Text(String),
+    Fail(String),
+    Panic(String),
+}
+
+/// Reads the script named by `--script <file>`, if the arguments start with
+/// it; otherwise the daemon is a normal one.
+pub fn load(
+    arguments: &mut dyn Iterator<Item = OsString>,
+) -> Result<(Backends, Duration, Option<Console>), Box<dyn Error>> {
+    match arguments.next() {
+        None => return Ok((crate::backends(), WRITE_TIMEOUT, None)),
+        Some(argument) if argument == "--script" => {}
+        Some(argument) => return Err(format!("unexpected argument: {}", argument.display()).into()),
+    }
+    let file = arguments.next().ok_or("--script needs a file")?;
+    let script: Script = serde_json::from_slice(&fs::read(file)?)?;
+    if script.sessions.is_empty() {
+        return Err("the script has no sessions".into());
+    }
+    let write_timeout = script
+        .write_timeout_ms
+        .map_or(WRITE_TIMEOUT, Duration::from_millis);
+    let mut gates = Gates::default();
+    let clock = Arc::new(ManualClock::new());
+    let backends = Backends {
+        source: Box::new(Source(
+            script
+                .sessions
+                .iter()
+                .map(|session| {
+                    let gate = session.open_after.as_ref().map(|name| gates.named(name));
+                    (gate, session.source(&mut gates))
+                })
+                .collect(),
+        )),
+        vad: Box::new(Detector {
+            next: script.sessions.iter().map(Session::vad).collect(),
+            current: ScriptedVad::new(frame_samples(), &[]),
+        }),
+        engine: Box::new(ObservedEngine(
+            ScriptedEngine::new(
+                script
+                    .decodes
+                    .into_iter()
+                    .map(|step| step.build(&mut gates)),
+            )
+            .with_loads(script.loads.into_iter().map(|step| step.build(&mut gates))),
+        )),
+        clock: clock.clone(),
+    };
+    Ok((backends, write_timeout, Some(Console { gates, clock })))
+}
+
+/// Writes one line to stdout, for the test.
+fn observe(line: &str) {
+    // The test may have stopped listening.
+    let mut stdout = io::stdout().lock();
+    let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+}
+
+/// The commands from the test.
+pub struct Console {
+    gates: Gates,
+    clock: Arc<ManualClock>,
+}
+
+impl Console {
+    /// Reports that the daemon is listening and starts obeying.
+    pub fn start(self, shutdown: ShutdownHandle) {
+        observe("listening");
+        thread::spawn(move || {
+            for line in io::stdin().lock().lines().map_while(Result::ok) {
+                self.obey(&line);
+            }
+            shutdown.shut_down();
+        });
+    }
+
+    /// # Panics
+    ///
+    /// If the command does not exist: a mistake in the test.
+    fn obey(&self, line: &str) {
+        match line.split_once(' ') {
+            Some(("open", name)) => self.gates.0[name].open(),
+            Some(("advance", ms)) => self
+                .clock
+                .advance(Duration::from_millis(ms.parse().expect("a number"))),
+            _ => panic!("unknown command: {line}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Gates(HashMap<String, Gate>);
+
+impl Gates {
+    fn named(&mut self, name: &str) -> Gate {
+        self.0.entry(name.to_owned()).or_default().clone()
+    }
+}
+
+fn frame_samples() -> u32 {
+    (FRAME_MS * SAMPLES_PER_MS) as u32
+}
+
+impl Session {
+    fn source(&self, gates: &mut Gates) -> ScriptedSource {
+        match self.open_error {
+            Some(ScriptedOpenError::Denied) => {
+                return ScriptedSource::failing(OpenError::PermissionDenied);
+            }
+            Some(ScriptedOpenError::NotDetermined) => {
+                return ScriptedSource::failing(OpenError::PermissionNotDetermined);
+            }
+            Some(ScriptedOpenError::Unavailable) => {
+                return ScriptedSource::failing(OpenError::Unavailable("no device".into()));
+            }
+            None => {}
+        }
+        ScriptedSource::new(self.steps.iter().map(|step| match step {
+            Step::Speech(ms) | Step::Silence(ms) => SourceStep::Silence(ms * SAMPLES_PER_MS),
+            Step::Wait(gate) => SourceStep::Wait(gates.named(gate)),
+            Step::Fail(ScriptedFault::DeviceLost) => SourceStep::Fail(AudioFault::DeviceLost),
+            Step::Fail(ScriptedFault::Stalled) => SourceStep::Fail(AudioFault::Stalled),
+        }))
+    }
+
+    fn vad(&self) -> ScriptedVad {
+        let runs: Vec<(f32, usize)> = self
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Speech(ms) => Some((1.0, ms / FRAME_MS)),
+                Step::Silence(ms) => Some((0.0, ms / FRAME_MS)),
+                Step::Wait(_) | Step::Fail(_) => None,
+            })
+            .collect();
+        ScriptedVad::new(frame_samples(), &runs)
+    }
+}
+
+impl Load {
+    fn build(self, gates: &mut Gates) -> LoadStep {
+        let step = match self.fail {
+            None => LoadStep::succeed(),
+            Some(reason) => LoadStep::fail(LoadError::Failed {
+                path: "scripted".into(),
+                reason,
+            }),
+        };
+        match self.after {
+            None => step,
+            Some(gate) => step.after(&gates.named(&gate)),
+        }
+    }
+}
+
+impl Decode {
+    fn build(self, gates: &mut Gates) -> DecodeStep {
+        let step = match self.outcome {
+            Outcome::Text(text) => DecodeStep::text(text),
+            Outcome::Fail(message) => DecodeStep::fail(message),
+            Outcome::Panic(message) => DecodeStep::panic(message),
+        };
+        match self.after {
+            None => step,
+            Some(gate) => step.after(&gates.named(&gate)),
+        }
+    }
+}
+
+/// For each session, the gate that holds the opening and the microphone.
+struct Source(VecDeque<(Option<Gate>, ScriptedSource)>);
+
+impl AudioSource for Source {
+    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+        if let Some(gate) = &self.0[0].0 {
+            gate.wait(&CancelToken::new());
+        }
+        let capture = self.0[0].1.open(sink);
+        if self.0.len() > 1 {
+            self.0.pop_front();
+        }
+        let capture = capture?;
+        observe("opened");
+        Ok(Box::new(ObservedCapture {
+            device: capture.device().clone(),
+            capture: Some(capture),
+        }))
+    }
+}
+
+struct ObservedCapture {
+    device: DeviceInfo,
+    capture: Option<Box<dyn Capture>>,
+}
+
+impl Capture for ObservedCapture {
+    fn device(&self) -> &DeviceInfo {
+        &self.device
+    }
+}
+
+impl Drop for ObservedCapture {
+    fn drop(&mut self) {
+        self.capture = None;
+        observe("closed");
+    }
+}
+
+/// Recites the script of the current session. The daemon resets the detector
+/// before it opens the microphone, so the two stay aligned.
+struct Detector {
+    next: VecDeque<ScriptedVad>,
+    current: ScriptedVad,
+}
+
+impl Vad for Detector {
+    fn frame_samples(&self) -> u32 {
+        self.current.frame_samples()
+    }
+
+    fn feed(&mut self, samples: &[f32]) -> Result<Vec<f32>, VadError> {
+        self.current.feed(samples)
+    }
+
+    fn reset(&mut self) {
+        match self.next.pop_front() {
+            Some(next) => self.current = next,
+            None => self.current.reset(),
+        }
+    }
+}
+
+struct ObservedEngine(ScriptedEngine);
+
+impl Engine for ObservedEngine {
+    fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
+        observe(&format!("load {}", path.display()));
+        Ok(Box::new(ObservedModel(self.0.load(path)?)))
+    }
+}
+
+struct ObservedModel(Box<dyn Model>);
+
+impl Model for ObservedModel {
+    fn transcribe(
+        &mut self,
+        samples: &[f32],
+        options: &DecodeOptions,
+        cancel: &CancelToken,
+    ) -> Result<String, TranscribeError> {
+        let language = options.language.as_deref().unwrap_or("-");
+        observe(&format!("decode {language} {}", samples.len()));
+        self.0.transcribe(samples, options, cancel)
+    }
+}
+
+impl Drop for ObservedModel {
+    fn drop(&mut self) {
+        observe("unload");
+    }
+}
