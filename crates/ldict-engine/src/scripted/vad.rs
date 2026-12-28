@@ -82,7 +82,7 @@ mod tests {
         let mut vad = ScriptedVad::new(4, &[(0.9, 1)]);
         assert_eq!(vad.feed(&[0.0; 6]).unwrap(), [0.9]);
         vad.reset();
-        assert_eq!(vad.feed(&[0.0; 3]).unwrap(), []);
+        assert_eq!(vad.feed(&[0.0; 3]).unwrap(), [0.0; 0]);
         assert_eq!(vad.feed(&[0.0; 1]).unwrap(), [0.9]);
     }
 }
