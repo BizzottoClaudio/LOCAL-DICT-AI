@@ -26,7 +26,8 @@
 //!   until the model is loaded.
 //! - The first cause of a stop is the reported one, with two exceptions. A
 //!   keyword found while draining replaces it, because the dictation was
-//!   already complete. A decode failure while draining replaces it too.
+//!   already complete. A failure of the model while draining, to load or to
+//!   decode, replaces it too, and ends the session at once.
 //! - `Cancel`, `ClientGone` and `Shutdown` end the session at once, in any
 //!   phase, without waiting for the engine. `ClientGone` counts as a
 //!   cancellation: its `End` is still produced, for a recipient that is gone.
@@ -43,13 +44,18 @@
 //!
 //! The no-speech timeout is disarmed only by a segment with text. When it
 //! expires while a segment is open or waiting to be decoded, the decision
-//! waits for that text.
+//! waits for that text. If both timeouts expire in the same block of audio,
+//! the shorter one counts, and the no-speech timeout if they are equal.
 //!
 //! # Late inputs
 //!
 //! Effects are executed elsewhere, so their outcome can arrive when nobody
 //! needs it any more. Runs, loads and idle timers are numbered: an input that
-//! names one that is not current is ignored.
+//! names one that is not current is ignored. So is the outcome of a segment
+//! that is not being decoded, and the closing of one already closed.
+//!
+//! An `AudioOpenFailed` while draining counts as `AudioClosed`. An
+//! `AudioClosed` that nobody asked for counts as `AudioFailed`.
 //!
 //! # Invariants
 //!
@@ -63,16 +69,23 @@
 //! - `UnloadModel` is never requested while a session exists;
 //! - `Decode` is never requested without a loaded model.
 
-#![expect(
-    unused_variables,
-    dead_code,
-    reason = "stub: remove when implementing the session"
-)]
+mod run;
 
+#[cfg(test)]
+mod properties;
+#[cfg(test)]
+mod tests;
+
+use std::mem;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ldict_proto::{CloseReason, DeviceInfo, ErrorKind, ListenEvent, ModelState, SessionId};
+use ldict_proto::{
+    CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, ModelState, SessionId, StopReason,
+};
+
+use run::{Run, RunModel};
 
 /// A connection to a client, numbered by the daemon and never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,7 +113,8 @@ pub struct IdleId(pub u64);
 pub struct SessionConfig {
     /// Maximum duration of the sessions that do not ask for one.
     pub default_max_duration: Duration,
-    /// How long an unused model stays in memory. `None` keeps it forever.
+    /// How long an unused model stays in memory. `None` or zero keep it
+    /// forever.
     pub idle_unload_after: Option<Duration>,
 }
 
@@ -351,22 +365,358 @@ pub struct ActiveSession {
 /// The state machine. See the [module documentation](self).
 #[derive(Debug)]
 pub struct Machine {
-    config: SessionConfig,
+    default_max_duration: Duration,
+    state: State,
+    idle_timer: IdleTimer,
+    next_run: u64,
+    next_load: u64,
+}
+
+/// The session and the model are one state, so that a session without a model
+/// on its way, or an idle timer during a session, cannot be represented.
+#[derive(Debug)]
+enum State {
+    Idle(RestingModel),
+    Active(Box<Run>),
+    /// Final: no session will ever start again.
+    ShuttingDown(RestingModel),
+}
+
+/// The model while no session exists.
+#[derive(Debug, Default)]
+enum RestingModel {
+    #[default]
+    Unloaded,
+    /// Requested by a session that ended before the answer.
+    Loading { load: LoadId, path: PathBuf },
+    Loaded {
+        path: PathBuf,
+        /// The timer that will unload it. `None` if it stays forever.
+        timer: Option<IdleId>,
+    },
+}
+
+/// Numbers the idle timers.
+#[derive(Debug)]
+struct IdleTimer {
+    after: Option<Duration>,
+    next: u64,
+}
+
+impl IdleTimer {
+    fn arm(&mut self, effects: &mut Vec<Effect>) -> Option<IdleId> {
+        let after = self.after?;
+        let idle = IdleId(take_number(&mut self.next));
+        effects.push(Effect::ArmIdleTimer { idle, after });
+        Some(idle)
+    }
 }
 
 impl Machine {
     /// No session, no model.
     pub fn new(config: SessionConfig) -> Self {
-        todo!("session")
+        Self {
+            default_max_duration: config.default_max_duration,
+            state: State::Idle(RestingModel::Unloaded),
+            idle_timer: IdleTimer {
+                after: config.idle_unload_after.filter(|after| !after.is_zero()),
+                next: 0,
+            },
+            next_run: 0,
+            next_load: 0,
+        }
     }
 
     /// Applies an input and returns the effects to execute, in order.
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
-        todo!("session")
+        let mut effects = Vec::new();
+        let fx = &mut effects;
+        match input {
+            Input::Listen(listen) => self.listen(listen, fx),
+            Input::Stop { client, session_id } => {
+                let run = self.selected(session_id.as_ref());
+                fx.push(reply(client, run.is_some()));
+                if let Some(run) = run {
+                    run.stop(StopReason::Stop, fx);
+                }
+            }
+            Input::Cancel { client, session_id } => {
+                let found = self.selected(session_id.as_ref()).is_some();
+                fx.push(reply(client, found));
+                if found {
+                    self.finish(cancelled("cancelled on request"), fx);
+                }
+            }
+            Input::ClientGone { client } => {
+                if matches!(&self.state, State::Active(run) if run.client == client) {
+                    self.finish(cancelled("the client disconnected"), fx);
+                }
+            }
+
+            Input::AudioStarted { run, device } => {
+                if let Some(run) = self.current(run) {
+                    run.audio_started(device, fx);
+                }
+            }
+            Input::AudioOpenFailed {
+                run,
+                error_kind,
+                message,
+            } => self.advance(run, fx, |run, _| run.audio_open_failed(error_kind, message)),
+            Input::AudioAdvanced {
+                run,
+                captured_samples,
+            } => self.advance(run, fx, |run, fx| run.audio_advanced(captured_samples, fx)),
+            Input::SegmentOpened { run } => {
+                if let Some(run) = self.current(run) {
+                    run.segment_opened();
+                }
+            }
+            Input::SegmentClosed {
+                run,
+                segment,
+                close_reason,
+                gap_ms,
+            } => {
+                if let Some(run) = self.current(run) {
+                    run.segment_closed(segment, close_reason, gap_ms, fx);
+                }
+            }
+            Input::AudioClosed { run } => self.advance(run, fx, |run, _| {
+                run.audio_closed("the capture ended by itself".into())
+            }),
+            Input::AudioFailed { run, message } => {
+                self.advance(run, fx, |run, _| run.audio_closed(message));
+            }
+
+            Input::SegmentDecoded {
+                run,
+                segment,
+                text,
+                keyword,
+            } => self.advance(run, fx, |run, fx| {
+                run.segment_decoded(segment, &text, keyword, fx)
+            }),
+            Input::DecodeFailed {
+                run,
+                segment,
+                message,
+            } => {
+                if self
+                    .current(run)
+                    .is_some_and(|run| run.decoding(segment).is_some())
+                {
+                    self.end_run(error(ErrorKind::Engine, message), fx);
+                    fx.push(Effect::UnloadModel);
+                }
+            }
+
+            Input::ModelLoaded { load } => self.model_loaded(load, fx),
+            Input::ModelLoadFailed { load, message } => self.model_load_failed(load, message, fx),
+            Input::IdleElapsed { idle } => {
+                if let State::Idle(model) | State::ShuttingDown(model) = &mut self.state
+                    && matches!(model, RestingModel::Loaded { timer, .. } if *timer == Some(idle))
+                {
+                    *model = RestingModel::Unloaded;
+                    fx.push(Effect::UnloadModel);
+                }
+            }
+
+            Input::Shutdown => {
+                self.finish(shutting_down(), fx);
+                if let State::Idle(model) = &mut self.state {
+                    self.state = State::ShuttingDown(mem::take(model));
+                }
+            }
+        }
+        effects
     }
 
     /// The current state.
     pub fn snapshot(&self) -> Snapshot {
-        todo!("session")
+        let (session, model) = match &self.state {
+            State::Active(run) => (
+                Some(run.info.clone()),
+                match run.model {
+                    RunModel::Loading(_) => ModelState::Loading,
+                    RunModel::Loaded => ModelState::Loaded,
+                },
+            ),
+            State::Idle(model) | State::ShuttingDown(model) => (
+                None,
+                match model {
+                    RestingModel::Unloaded => ModelState::Unloaded,
+                    RestingModel::Loading { .. } => ModelState::Loading,
+                    RestingModel::Loaded { .. } => ModelState::Loaded,
+                },
+            ),
+        };
+        Snapshot { session, model }
     }
+
+    fn listen(&mut self, listen: Listen, fx: &mut Vec<Effect>) {
+        let refusal = match &mut self.state {
+            State::Idle(model) => {
+                let model = mem::take(model);
+                self.start(listen, model, fx);
+                return;
+            }
+            State::Active(_) => error(ErrorKind::Busy, "another session is in progress".into()),
+            State::ShuttingDown(_) => shutting_down(),
+        };
+        fx.push(end(listen.client, String::new(), refusal));
+    }
+
+    fn start(&mut self, listen: Listen, model: RestingModel, fx: &mut Vec<Effect>) {
+        let id = RunId(take_number(&mut self.next_run));
+        fx.push(Effect::OpenAudio { run: id });
+        let model = match model {
+            RestingModel::Loaded { path, .. } if path == listen.model => {
+                fx.push(Effect::Send {
+                    client: listen.client,
+                    event: ListenEvent::ModelReady,
+                });
+                RunModel::Loaded
+            }
+            RestingModel::Loading { load, path } if path == listen.model => RunModel::Loading(load),
+            _ => {
+                let load = LoadId(take_number(&mut self.next_load));
+                fx.push(Effect::LoadModel {
+                    load,
+                    model: listen.model.clone(),
+                });
+                RunModel::Loading(load)
+            }
+        };
+        let run = Run::new(id, listen, model, self.default_max_duration);
+        self.state = State::Active(Box::new(run));
+    }
+
+    fn model_loaded(&mut self, loaded: LoadId, fx: &mut Vec<Effect>) {
+        match &mut self.state {
+            State::Active(run) => run.model_loaded(loaded, fx),
+            State::Idle(model) | State::ShuttingDown(model) => {
+                if let RestingModel::Loading { load, path } = model
+                    && *load == loaded
+                {
+                    *model = RestingModel::Loaded {
+                        path: mem::take(path),
+                        timer: self.idle_timer.arm(fx),
+                    };
+                }
+            }
+        }
+    }
+
+    fn model_load_failed(&mut self, failed: LoadId, message: String, fx: &mut Vec<Effect>) {
+        match &mut self.state {
+            State::Active(run) => {
+                if run.model == RunModel::Loading(failed) {
+                    self.end_run(error(ErrorKind::ModelUnavailable, message), fx);
+                }
+            }
+            State::Idle(model) | State::ShuttingDown(model) => {
+                if matches!(model, RestingModel::Loading { load, .. } if *load == failed) {
+                    *model = RestingModel::Unloaded;
+                }
+            }
+        }
+    }
+
+    /// The session with this number, if it is the one in progress.
+    fn current(&mut self, id: RunId) -> Option<&mut Run> {
+        match &mut self.state {
+            State::Active(run) if run.id == id => Some(run),
+            _ => None,
+        }
+    }
+
+    /// The session that a `stop` or a `cancel` refers to.
+    fn selected(&mut self, session_id: Option<&SessionId>) -> Option<&mut Run> {
+        match &mut self.state {
+            State::Active(run) if session_id.is_none_or(|id| *id == run.info.session_id) => {
+                Some(run)
+            }
+            _ => None,
+        }
+    }
+
+    /// Applies `step` to the session, if current, and finishes it when `step`
+    /// breaks.
+    fn advance(
+        &mut self,
+        id: RunId,
+        fx: &mut Vec<Effect>,
+        step: impl FnOnce(&mut Run, &mut Vec<Effect>) -> ControlFlow<StopReason>,
+    ) {
+        if let Some(run) = self.current(id)
+            && let ControlFlow::Break(reason) = step(run, fx)
+        {
+            self.finish(reason, fx);
+        }
+    }
+
+    /// Ends the session, if any, and keeps its model for the next one.
+    fn finish(&mut self, reason: StopReason, fx: &mut Vec<Effect>) {
+        if let Some((model, path)) = self.end_run(reason, fx) {
+            self.state = State::Idle(match model {
+                RunModel::Loading(load) => RestingModel::Loading { load, path },
+                RunModel::Loaded => RestingModel::Loaded {
+                    path,
+                    timer: self.idle_timer.arm(fx),
+                },
+            });
+        }
+    }
+
+    /// Ends the session, if any, and hands over its model: unless the caller
+    /// stores it back, the machine has none.
+    fn end_run(&mut self, reason: StopReason, fx: &mut Vec<Effect>) -> Option<(RunModel, PathBuf)> {
+        let State::Active(run) = &mut self.state else {
+            return None;
+        };
+        let left = run.end(reason, fx);
+        self.state = State::Idle(RestingModel::Unloaded);
+        Some(left)
+    }
+}
+
+/// Returns the next number of a sequence.
+fn take_number(next: &mut u64) -> u64 {
+    let number = *next;
+    *next += 1;
+    number
+}
+
+fn reply(client: ClientId, found: bool) -> Effect {
+    Effect::Reply {
+        client,
+        result: if found {
+            Ok(())
+        } else {
+            Err(ErrorKind::NoSession)
+        },
+    }
+}
+
+fn end(client: ClientId, text: String, reason: StopReason) -> Effect {
+    Effect::Send {
+        client,
+        event: ListenEvent::End(End { text, reason }),
+    }
+}
+
+fn error(error_kind: ErrorKind, message: String) -> StopReason {
+    StopReason::Error {
+        error_kind,
+        message,
+    }
+}
+
+fn cancelled(message: &str) -> StopReason {
+    error(ErrorKind::Cancelled, message.into())
+}
+
+fn shutting_down() -> StopReason {
+    error(ErrorKind::Internal, "the daemon is shutting down".into())
 }
