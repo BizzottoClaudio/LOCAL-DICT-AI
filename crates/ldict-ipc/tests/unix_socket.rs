@@ -4,7 +4,6 @@
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ldict_ipc::unix::UnixTransport;
 use ldict_ipc::{BindError, ConnectError, Connection, Listener, Transport};
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
 use tempfile::TempDir;
 
 /// Long enough to never expire in a test that works.
@@ -42,7 +42,10 @@ fn mode(path: &Path) -> u32 {
 /// Leaves the socket file that a killed daemon would leave.
 fn leave_orphan(home: &Path) {
     fs::create_dir_all(directory(home)).unwrap();
-    drop(UnixListener::bind(socket(home)).unwrap());
+    // Never listening: a process that another test is starting can hold a copy
+    // of the socket for a while, and would seem a living daemon.
+    let orphan = net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+    net::bind(&orphan, &SocketAddrUnix::new(socket(home)).unwrap()).unwrap();
     assert!(socket(home).exists());
 }
 
