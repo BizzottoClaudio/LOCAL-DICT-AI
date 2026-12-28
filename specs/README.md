@@ -10,6 +10,8 @@ Ogni spec è un'unità assegnata a un solo agente. `PLAN.md` e `TEST-PLAN.md` re
 4. Prima di consegnare: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 5. L'orchestratore rivede, integra in `main` e fa push.
 
+Per la CI: `GH_TOKEN=$(gh auth token -u BizzottoClaudio) gh …`, senza cambiare l'account attivo. macOS e Windows si lanciano a richiesta con `gh workflow run ci.yml --ref <branch>`.
+
 Il resoconto finale contiene: branch e SHA, comandi di verifica con esito, deviazioni dal piano, che cosa non è stato verificato.
 
 Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi. Il codice e i commit sono in inglese, i documenti in italiano.
@@ -18,6 +20,10 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 
 | Spec | Macchina | Dipende da | Stato |
 |---|---|---|---|
-| 01 fondamenta | Mac | - | in corso |
+| 01 fondamenta | Mac | - | integrata |
 | 02 spike permesso microfono | Mac | - | integrata; mancano le prove dell'utente |
 | 03 spike runtime Windows | PC-HOME | - | in corso |
+| 04 normalizzatore, matcher, segmentatore | Mac | 01 | in corso |
+| 05 macchina a stati | Mac | 01 | in corso |
+| 06 codec e socket Unix | Mac | 01 | in corso |
+| 07 named pipe Windows | PC-HOME | 01 | in corso |
