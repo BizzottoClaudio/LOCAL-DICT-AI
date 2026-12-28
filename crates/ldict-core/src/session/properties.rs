@@ -1,0 +1,910 @@
+//! The invariants, checked on random sequences of inputs.
+//!
+//! [`World`] plays the daemon. It knows only what a daemon knows, that is the
+//! inputs it sent and the effects it received, and from these it decides what
+//! can happen next and what must never happen. The sequences mix plausible
+//! steps with repeated inputs and with inputs naming arbitrary numbers.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
+
+use super::run::Phase;
+use super::*;
+
+/// Something the world does, if it makes sense at that point.
+#[derive(Debug, Clone)]
+enum Step {
+    Listen {
+        model: u8,
+        session_id: u8,
+        max_secs: Option<u64>,
+        no_speech_secs: Option<u64>,
+    },
+    Stop(Option<u8>),
+    Cancel(Option<u8>),
+    /// The client of the session disconnects.
+    ClientGone,
+    AudioStarted,
+    AudioOpenFailed,
+    /// Milliseconds of audio.
+    AudioAdvanced(u64),
+    SegmentOpened,
+    SegmentClosed(CloseReason),
+    /// Obeys `StopCapture`.
+    AudioClosed,
+    AudioFailed,
+    /// Answers the oldest `Decode`.
+    Decoded(&'static str, Option<&'static str>),
+    DecodeFailed,
+    /// Answers the last `LoadModel`.
+    ModelLoaded,
+    ModelLoadFailed,
+    IdleElapsed,
+    Shutdown,
+    /// Repeats an input of the past.
+    Repeat(prop::sample::Index),
+    /// An input that has nothing to do with what is going on.
+    Stray(Input),
+}
+
+/// How a sequence is brought to its end.
+#[derive(Debug, Clone, Copy)]
+enum Finale {
+    /// `stop`, then every pending answer arrives.
+    Stop,
+    /// The capture breaks, then every pending answer arrives.
+    AudioFault,
+    Cancel,
+    ClientGone,
+    Shutdown,
+}
+
+fn close_reason() -> impl Strategy<Value = CloseReason> {
+    prop_oneof![Just(CloseReason::Silence), Just(CloseReason::Forced)]
+}
+
+fn text() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["", "", "ciao", "due parole", "Così è."])
+}
+
+fn stray() -> impl Strategy<Value = Input> {
+    let run = || (0..6_u64).prop_map(RunId);
+    let segment = || (0..5_u64).prop_map(SegmentId);
+    let load = || (0..5_u64).prop_map(LoadId);
+    prop_oneof![
+        (0..12_u64).prop_map(|client| Input::ClientGone {
+            client: ClientId(client)
+        }),
+        run().prop_map(|run| Input::AudioStarted {
+            run,
+            device: device()
+        }),
+        run().prop_map(|run| Input::AudioOpenFailed {
+            run,
+            error_kind: ErrorKind::MicUnavailable,
+            message: "stray".into(),
+        }),
+        (run(), any::<u64>()).prop_map(|(run, captured_samples)| Input::AudioAdvanced {
+            run,
+            captured_samples
+        }),
+        run().prop_map(|run| Input::SegmentOpened { run }),
+        (run(), segment(), close_reason()).prop_map(|(run, segment, close_reason)| {
+            Input::SegmentClosed {
+                run,
+                segment,
+                close_reason,
+                gap_ms: 0,
+            }
+        }),
+        run().prop_map(|run| Input::AudioClosed { run }),
+        run().prop_map(|run| Input::AudioFailed {
+            run,
+            message: "stray".into()
+        }),
+        (run(), segment(), text()).prop_map(|(run, segment, text)| Input::SegmentDecoded {
+            run,
+            segment,
+            text: text.into(),
+            keyword: None,
+        }),
+        (run(), segment()).prop_map(|(run, segment)| Input::DecodeFailed {
+            run,
+            segment,
+            message: "stray".into()
+        }),
+        load().prop_map(|load| Input::ModelLoaded { load }),
+        load().prop_map(|load| Input::ModelLoadFailed {
+            load,
+            message: "stray".into()
+        }),
+        (0..5_u64).prop_map(|idle| Input::IdleElapsed { idle: IdleId(idle) }),
+    ]
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let listen = (
+        0..2_u8,
+        0..3_u8,
+        prop::option::of(3..15_u64),
+        prop::option::of(1..8_u64),
+    )
+        .prop_map(
+            |(model, session_id, max_secs, no_speech_secs)| Step::Listen {
+                model,
+                session_id,
+                max_secs,
+                no_speech_secs,
+            },
+        );
+    let session_id = || prop::option::of(0..3_u8);
+    let keyword = prop::option::weighted(0.15, Just("fine dettatura"));
+    prop_oneof![
+        16 => listen,
+        4 => session_id().prop_map(Step::Stop),
+        2 => session_id().prop_map(Step::Cancel),
+        1 => Just(Step::ClientGone),
+        8 => Just(Step::AudioStarted),
+        1 => Just(Step::AudioOpenFailed),
+        12 => (0..3000_u64).prop_map(Step::AudioAdvanced),
+        12 => Just(Step::SegmentOpened),
+        12 => close_reason().prop_map(Step::SegmentClosed),
+        6 => Just(Step::AudioClosed),
+        2 => Just(Step::AudioFailed),
+        12 => (text(), keyword).prop_map(|(text, keyword)| Step::Decoded(text, keyword)),
+        1 => Just(Step::DecodeFailed),
+        8 => Just(Step::ModelLoaded),
+        1 => Just(Step::ModelLoadFailed),
+        3 => Just(Step::IdleElapsed),
+        1 => prop::bool::weighted(0.1).prop_map(|now| {
+            if now { Step::Shutdown } else { Step::AudioStarted }
+        }),
+        6 => any::<prop::sample::Index>().prop_map(Step::Repeat),
+        6 => stray().prop_map(Step::Stray),
+    ]
+}
+
+fn scenario() -> impl Strategy<Value = (Vec<Step>, Finale)> {
+    let finale = prop::sample::select(vec![
+        Finale::Stop,
+        Finale::AudioFault,
+        Finale::Cancel,
+        Finale::ClientGone,
+        Finale::Shutdown,
+    ]);
+    (prop::collection::vec(step(), 0..80), finale)
+}
+
+fn device() -> DeviceInfo {
+    DeviceInfo {
+        id: "mic0".into(),
+        name: "Built-in".into(),
+    }
+}
+
+fn session_name(id: u8) -> SessionId {
+    SessionId(format!("s{id}"))
+}
+
+/// The run that got `OpenAudio` and not yet `Release`.
+#[derive(Debug)]
+struct OpenRun {
+    id: RunId,
+    client: ClientId,
+    session_id: SessionId,
+    capture_open: bool,
+    captured_samples: u64,
+    speaking: bool,
+    last_closed: Option<u64>,
+    /// Closed, `Decode` not received.
+    to_request: VecDeque<SegmentId>,
+    /// `Decode` received, not answered.
+    decoding: VecDeque<SegmentId>,
+}
+
+/// What the client of a `listen` has received.
+#[derive(Debug, Default)]
+struct Received {
+    ready: bool,
+    model_ready: bool,
+    segments: Vec<String>,
+    ended: bool,
+}
+
+/// The memory of the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Memory {
+    Empty,
+    Loading(LoadId),
+    Loaded,
+}
+
+struct World {
+    machine: Machine,
+    history: Vec<Input>,
+    clients: u64,
+    received: HashMap<ClientId, Received>,
+    run: Option<OpenRun>,
+    last_run: Option<RunId>,
+    memory: Memory,
+    last_load: Option<LoadId>,
+    /// The timer that is running.
+    timer: Option<IdleId>,
+    last_timer: Option<IdleId>,
+    shutting_down: bool,
+    visits: BTreeMap<String, u32>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self {
+            machine: Machine::new(SessionConfig::default()),
+            history: Vec::new(),
+            clients: 0,
+            received: HashMap::new(),
+            run: None,
+            last_run: None,
+            memory: Memory::Empty,
+            last_load: None,
+            timer: None,
+            last_timer: None,
+            shutting_down: false,
+            visits: BTreeMap::new(),
+        }
+    }
+
+    fn play(steps: Vec<Step>, finale: Finale) -> Self {
+        let mut world = Self::new();
+        for step in steps {
+            world.step(step);
+        }
+        world.finish(finale);
+        world
+    }
+
+    fn step(&mut self, step: Step) {
+        for input in self.inputs(step) {
+            self.feed(input);
+        }
+    }
+
+    fn new_client(&mut self) -> ClientId {
+        self.clients += 1;
+        ClientId(self.clients)
+    }
+
+    /// The inputs that a step amounts to, none if it cannot happen now.
+    fn inputs(&mut self, step: Step) -> Vec<Input> {
+        match step {
+            Step::Listen {
+                model,
+                session_id,
+                max_secs,
+                no_speech_secs,
+            } => {
+                return vec![Input::Listen(Listen {
+                    client: self.new_client(),
+                    client_pid: 77,
+                    session_id: session_name(session_id),
+                    started_at: Duration::ZERO,
+                    model: format!("/models/{model}.gguf").into(),
+                    max_duration: max_secs.map(Duration::from_secs),
+                    no_speech_timeout: no_speech_secs.map(Duration::from_secs),
+                })];
+            }
+            Step::Stop(id) => {
+                return vec![Input::Stop {
+                    client: self.new_client(),
+                    session_id: id.map(session_name),
+                }];
+            }
+            Step::Cancel(id) => {
+                return vec![Input::Cancel {
+                    client: self.new_client(),
+                    session_id: id.map(session_name),
+                }];
+            }
+            Step::Repeat(index) => {
+                return match self.history.get(index.index(self.history.len().max(1))) {
+                    // Clients are never reused, so this is just a new one.
+                    None | Some(Input::Listen(_) | Input::Shutdown) => Vec::new(),
+                    Some(input) => vec![input.clone()],
+                };
+            }
+            Step::Stray(input) => return vec![input],
+            Step::Shutdown => return vec![Input::Shutdown],
+            Step::IdleElapsed => {
+                // A timer that was replaced is still a plausible late input.
+                return self
+                    .last_timer
+                    .map(|idle| Input::IdleElapsed { idle })
+                    .into_iter()
+                    .collect();
+            }
+            Step::ModelLoaded | Step::ModelLoadFailed => {
+                let Memory::Loading(load) = self.memory else {
+                    return Vec::new();
+                };
+                return vec![if matches!(step, Step::ModelLoaded) {
+                    Input::ModelLoaded { load }
+                } else {
+                    Input::ModelLoadFailed {
+                        load,
+                        message: "load failed".into(),
+                    }
+                }];
+            }
+            _ => {}
+        }
+
+        let Some(open) = &self.run else {
+            return Vec::new();
+        };
+        let run = open.id;
+        let closing = |close_reason| Input::SegmentClosed {
+            run,
+            segment: SegmentId(open.last_closed.map_or(0, |last| last + 1)),
+            close_reason,
+            gap_ms: 0,
+        };
+        let last_segment = open.speaking.then(|| closing(CloseReason::Forced));
+        match step {
+            Step::ClientGone => vec![Input::ClientGone {
+                client: open.client,
+            }],
+            Step::AudioStarted => vec![Input::AudioStarted {
+                run,
+                device: device(),
+            }],
+            Step::AudioOpenFailed if !self.received[&open.client].ready => {
+                vec![Input::AudioOpenFailed {
+                    run,
+                    error_kind: ErrorKind::MicDenied,
+                    message: "denied".into(),
+                }]
+            }
+            Step::AudioAdvanced(ms) if open.capture_open => vec![Input::AudioAdvanced {
+                run,
+                captured_samples: open.captured_samples.saturating_add(ms * 16),
+            }],
+            Step::SegmentOpened if open.capture_open && !open.speaking => {
+                vec![Input::SegmentOpened { run }]
+            }
+            Step::SegmentClosed(close_reason) if open.speaking => vec![closing(close_reason)],
+            Step::AudioClosed if !open.capture_open => last_segment
+                .into_iter()
+                .chain([Input::AudioClosed { run }])
+                .collect(),
+            Step::AudioFailed => last_segment
+                .into_iter()
+                .chain([Input::AudioFailed {
+                    run,
+                    message: "device lost".into(),
+                }])
+                .collect(),
+            Step::Decoded(text, keyword) => open
+                .decoding
+                .front()
+                .map(|&segment| Input::SegmentDecoded {
+                    run,
+                    segment,
+                    text: text.into(),
+                    keyword: keyword.map(Into::into),
+                })
+                .into_iter()
+                .collect(),
+            Step::DecodeFailed => open
+                .decoding
+                .front()
+                .map(|&segment| Input::DecodeFailed {
+                    run,
+                    segment,
+                    message: "decode failed".into(),
+                })
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the input names something that is over or never was.
+    fn is_late(&self, input: &Input) -> bool {
+        let open = |run: &RunId| self.run.as_ref().filter(|open| open.id == *run);
+        match input {
+            Input::Listen(_) | Input::Stop { .. } | Input::Cancel { .. } | Input::Shutdown => false,
+            Input::ClientGone { client } => {
+                self.run.as_ref().is_none_or(|open| open.client != *client)
+            }
+            Input::AudioStarted { run, .. }
+            | Input::AudioOpenFailed { run, .. }
+            | Input::AudioAdvanced { run, .. }
+            | Input::SegmentOpened { run }
+            | Input::AudioClosed { run }
+            | Input::AudioFailed { run, .. } => open(run).is_none(),
+            Input::SegmentClosed { run, segment, .. } => {
+                open(run).is_none_or(|open| open.last_closed.is_some_and(|last| segment.0 <= last))
+            }
+            Input::SegmentDecoded { run, segment, .. }
+            | Input::DecodeFailed { run, segment, .. } => {
+                open(run).is_none_or(|open| !open.decoding.contains(segment))
+            }
+            Input::ModelLoaded { load } | Input::ModelLoadFailed { load, .. } => {
+                self.memory != Memory::Loading(*load)
+            }
+            Input::IdleElapsed { idle } => self.run.is_some() || self.timer != Some(*idle),
+        }
+    }
+
+    /// Sends an input to the machine and checks everything that follows.
+    fn feed(&mut self, input: Input) {
+        self.history.push(input.clone());
+        self.count_input(&input);
+
+        if self.is_late(&input) {
+            let before = format!("{:?}", self.machine);
+            assert_eq!(self.machine.handle(input), []);
+            assert_eq!(format!("{:?}", self.machine), before);
+            return;
+        }
+
+        let expected_reply = match &input {
+            Input::Stop { client, session_id } | Input::Cancel { client, session_id } => {
+                let found = self.run.as_ref().is_some_and(|open| {
+                    session_id.is_none() || session_id.as_ref() == Some(&open.session_id)
+                });
+                Some((*client, found.then_some(()).ok_or(ErrorKind::NoSession)))
+            }
+            _ => None,
+        };
+        let cancels = match &input {
+            Input::Cancel { .. } => matches!(expected_reply, Some((_, Ok(())))),
+            Input::ClientGone { .. } => true,
+            _ => false,
+        };
+        let listen = match &input {
+            Input::Listen(listen) => {
+                self.received.insert(listen.client, Received::default());
+                Some(listen.clone())
+            }
+            _ => None,
+        };
+        self.observe_input(&input);
+
+        let had_run = self.run.is_some();
+        let effects = self.machine.handle(input);
+        let mut replies = Vec::new();
+        for effect in effects {
+            if let Effect::Reply { client, result } = effect {
+                replies.push((client, result));
+            } else {
+                self.observe_effect(effect, listen.as_ref(), cancels);
+            }
+        }
+
+        assert_eq!(replies, Vec::from_iter(expected_reply));
+        if let Some(listen) = listen {
+            let accepted = !had_run && !self.shutting_down;
+            assert_eq!(self.run.is_some(), had_run || accepted);
+            assert_eq!(self.received[&listen.client].ended, !accepted);
+        }
+        if cancels || self.shutting_down {
+            assert!(self.run.is_none());
+        }
+        self.check_state();
+        self.count_state();
+    }
+
+    /// Updates what the daemon knows by itself, before any effect.
+    fn observe_input(&mut self, input: &Input) {
+        match input {
+            Input::ModelLoaded { .. } => self.memory = Memory::Loaded,
+            Input::ModelLoadFailed { .. } => self.memory = Memory::Empty,
+            Input::IdleElapsed { .. } => self.timer = None,
+            Input::Shutdown => self.shutting_down = true,
+            _ => {}
+        }
+        let Some(open) = &mut self.run else {
+            return;
+        };
+        match input {
+            Input::AudioAdvanced {
+                captured_samples, ..
+            } => open.captured_samples = open.captured_samples.max(*captured_samples),
+            Input::AudioOpenFailed { .. }
+            | Input::AudioClosed { .. }
+            | Input::AudioFailed { .. } => {
+                open.capture_open = false;
+                open.speaking = false;
+            }
+            Input::SegmentOpened { .. } => open.speaking = true,
+            Input::SegmentClosed { segment, .. } => {
+                open.speaking = false;
+                open.last_closed = Some(segment.0);
+                open.to_request.push_back(*segment);
+            }
+            Input::SegmentDecoded { segment, .. } | Input::DecodeFailed { segment, .. } => {
+                open.decoding.retain(|decoding| decoding != segment);
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_effect(&mut self, effect: Effect, listen: Option<&Listen>, cancels: bool) {
+        match effect {
+            Effect::Reply { .. } => unreachable!("handled by the caller"),
+            Effect::Send { client, event } => {
+                let current = self.run.as_ref().is_some_and(|open| open.client == client);
+                let received = self.received.get_mut(&client).expect("not a listen");
+                assert!(!received.ended, "{event:?} after the end");
+                match event {
+                    ListenEvent::Ready { session_id, .. } => {
+                        let open = self.run.as_ref().expect("ready without a run");
+                        assert!(current && session_id == open.session_id);
+                        assert!(!mem::replace(&mut received.ready, true));
+                    }
+                    ListenEvent::ModelReady => {
+                        assert!(current && self.memory == Memory::Loaded);
+                        assert!(!mem::replace(&mut received.model_ready, true));
+                    }
+                    ListenEvent::Segment { text, .. } => {
+                        assert!(current && !text.is_empty());
+                        received.segments.push(text);
+                    }
+                    ListenEvent::End(end) => {
+                        received.ended = true;
+                        let cancelled = matches!(
+                            end.reason,
+                            StopReason::Error {
+                                error_kind: ErrorKind::Cancelled,
+                                ..
+                            }
+                        );
+                        assert_eq!(cancelled, cancels);
+                        if cancelled {
+                            assert_eq!(end.text, "");
+                        } else {
+                            assert_eq!(end.text, received.segments.join(" "));
+                        }
+                        if end.reason == StopReason::NoSpeech {
+                            let open = self.run.as_ref().expect("no speech without a run");
+                            assert!(!open.speaking && open.decoding.is_empty());
+                            assert!(open.to_request.is_empty() && end.text.is_empty());
+                        }
+                        let kind = match &end.reason {
+                            StopReason::Error { error_kind, .. } => format!("{error_kind:?}"),
+                            StopReason::Keyword { .. } => "Keyword".into(),
+                            reason => format!("{reason:?}"),
+                        };
+                        self.visit(format!("end: {kind}"));
+                    }
+                }
+            }
+
+            Effect::OpenAudio { run } => {
+                let listen = listen.expect("nobody asked for a session");
+                assert!(self.run.is_none(), "two sessions");
+                assert!(self.last_run.is_none_or(|last| last.0 < run.0), "reused");
+                self.last_run = Some(run);
+                self.timer = None;
+                self.run = Some(OpenRun {
+                    id: run,
+                    client: listen.client,
+                    session_id: listen.session_id.clone(),
+                    capture_open: true,
+                    captured_samples: 0,
+                    speaking: false,
+                    last_closed: None,
+                    to_request: VecDeque::new(),
+                    decoding: VecDeque::new(),
+                });
+            }
+            Effect::StopCapture { run } => {
+                let open = self.open_run(run);
+                assert!(mem::replace(&mut open.capture_open, false), "stopped twice");
+            }
+            Effect::Release { run } => {
+                let client = self.open_run(run).client;
+                assert!(self.received[&client].ended, "released before the end");
+                self.run = None;
+            }
+            Effect::Decode { run, segment, .. } => {
+                assert_eq!(self.memory, Memory::Loaded);
+                let open = self.open_run(run);
+                assert_eq!(open.to_request.pop_front(), Some(segment));
+                open.decoding.push_back(segment);
+            }
+
+            Effect::LoadModel { load, model } => {
+                assert_eq!(Some(model), listen.map(|listen| listen.model.clone()));
+                assert!(self.last_load.is_none_or(|last| last.0 < load.0), "reused");
+                self.last_load = Some(load);
+                match self.memory {
+                    Memory::Empty => {}
+                    Memory::Loading(_) => self.visit("model changed while loading"),
+                    Memory::Loaded => self.visit("model changed while loaded"),
+                }
+                self.memory = Memory::Loading(load);
+            }
+            Effect::UnloadModel => {
+                assert!(self.run.is_none(), "unloaded during a session");
+                assert_eq!(self.memory, Memory::Loaded);
+                self.memory = Memory::Empty;
+            }
+            Effect::ArmIdleTimer { idle, .. } => {
+                assert!(self.run.is_none(), "idle during a session");
+                assert_eq!(self.memory, Memory::Loaded);
+                assert!(self.last_timer.is_none_or(|last| last.0 < idle.0), "reused");
+                self.last_timer = Some(idle);
+                self.timer = Some(idle);
+            }
+        }
+    }
+
+    fn open_run(&mut self, run: RunId) -> &mut OpenRun {
+        self.run
+            .as_mut()
+            .filter(|open| open.id == run)
+            .expect("effect for a run that is over")
+    }
+
+    fn check_state(&self) {
+        let snapshot = self.machine.snapshot();
+        assert_eq!(
+            snapshot.session.map(|session| session.session_id),
+            self.run.as_ref().map(|open| open.session_id.clone())
+        );
+        assert_eq!(
+            snapshot.model,
+            match self.memory {
+                Memory::Empty => ModelState::Unloaded,
+                Memory::Loading(_) => ModelState::Loading,
+                Memory::Loaded => ModelState::Loaded,
+            }
+        );
+        match &self.run {
+            Some(open) => {
+                assert_ne!(self.memory, Memory::Empty, "nothing will ever decode");
+                if self.memory == Memory::Loaded {
+                    assert!(open.to_request.is_empty(), "segment forgotten");
+                }
+                assert!(
+                    open.capture_open || self.is_draining(),
+                    "waiting for audio that will not come"
+                );
+            }
+            None => assert_eq!(self.timer.is_some(), self.memory == Memory::Loaded),
+        }
+    }
+
+    fn is_draining(&self) -> bool {
+        matches!(
+            &self.machine.state,
+            State::Active(run) if matches!(run.phase, Phase::Draining { .. })
+        )
+    }
+
+    /// Ends the session, if any, and checks that the machine is as good as
+    /// new.
+    fn finish(&mut self, finale: Finale) {
+        match finale {
+            Finale::Stop => self.step(Step::Stop(None)),
+            Finale::AudioFault => self.step(Step::AudioFailed),
+            Finale::Cancel => self.step(Step::Cancel(None)),
+            Finale::ClientGone => self.step(Step::ClientGone),
+            Finale::Shutdown => self.step(Step::Shutdown),
+        }
+        if let Finale::Stop | Finale::AudioFault = finale {
+            self.step(Step::AudioClosed);
+            self.step(Step::ModelLoaded);
+            while self
+                .run
+                .as_ref()
+                .is_some_and(|open| !open.decoding.is_empty())
+            {
+                self.step(Step::Decoded("ciao", None));
+            }
+        }
+
+        assert!(self.run.is_none(), "stuck: {:?}", self.machine);
+        assert!(self.received.values().all(|received| received.ended));
+        assert!(!matches!(self.machine.state, State::Active(_)));
+
+        let shut_down = self.shutting_down;
+        self.step(Step::Listen {
+            model: 0,
+            session_id: 0,
+            max_secs: None,
+            no_speech_secs: None,
+        });
+        assert_eq!(self.run.is_some(), !shut_down);
+    }
+
+    fn visit(&mut self, what: impl Into<String>) {
+        *self.visits.entry(what.into()).or_default() += 1;
+    }
+
+    /// Counts the state the machine is really in.
+    fn count_state(&mut self) {
+        let visited = match &self.machine.state {
+            State::Idle(RestingModel::Unloaded) => "idle, unloaded".into(),
+            State::Idle(RestingModel::Loading { .. }) => "idle, loading".into(),
+            State::Idle(RestingModel::Loaded { .. }) => "idle, loaded".into(),
+            State::ShuttingDown(_) => "shutting down".into(),
+            State::Active(run) => {
+                let phase = match run.phase {
+                    Phase::Listening {
+                        speaking: false, ..
+                    } => "listening, silent",
+                    Phase::Listening { speaking: true, .. } => "listening, speaking",
+                    Phase::Draining {
+                        capture_closed: false,
+                        ..
+                    } => "draining, closing",
+                    Phase::Draining {
+                        capture_closed: true,
+                        ..
+                    } => "draining, closed",
+                };
+                let model = match run.model {
+                    RunModel::Loading(_) => "loading",
+                    RunModel::Loaded => "loaded",
+                };
+                let segments = if run.undecoded.is_empty() {
+                    "none"
+                } else {
+                    "some"
+                };
+                format!("{phase}, {model}, {segments} undecoded")
+            }
+        };
+        self.visit(visited);
+    }
+
+    /// Counts the races: an input in the state that makes it interesting.
+    fn count_input(&mut self, input: &Input) {
+        let late = self.is_late(input);
+        let draining = self.is_draining();
+        let resting = self.run.is_none();
+        let race = match input {
+            Input::Listen(_) if draining => "race: listen while draining",
+            Input::Stop { .. } if draining => "race: stop while draining",
+            Input::Cancel { .. } if draining => "race: cancel while draining",
+            Input::Shutdown if draining => "race: shutdown while draining",
+            Input::AudioStarted { .. } if !late && draining => "race: audio starts while draining",
+            Input::AudioOpenFailed { .. } if !late && draining => {
+                "race: audio does not open while draining"
+            }
+            Input::AudioFailed { .. } if !late && draining => "race: audio fails while draining",
+            Input::AudioClosed { .. } if !late && !draining => "race: audio closes while listening",
+            Input::SegmentDecoded {
+                keyword: Some(_), ..
+            } if !late && draining => "race: keyword while draining",
+            Input::DecodeFailed { .. } if !late && draining => "race: decode fails while draining",
+            Input::ModelLoadFailed { .. } if !late && draining => "race: load fails while draining",
+            Input::ModelLoaded { .. } if !late && resting => "race: load ends after its session",
+            Input::ModelLoadFailed { .. } if !late && resting => {
+                "race: load fails after its session"
+            }
+            Input::IdleElapsed { idle } if !resting && self.last_timer == Some(*idle) => {
+                "race: timer expires during a session"
+            }
+            Input::IdleElapsed { .. } if late => "late: idle timer",
+            Input::ModelLoaded { .. } | Input::ModelLoadFailed { .. } if late => "late: load",
+            Input::SegmentDecoded { .. } | Input::DecodeFailed { .. } if late => "late: decode",
+            Input::SegmentClosed { .. } if late => "late: segment",
+            Input::AudioStarted { .. }
+            | Input::AudioOpenFailed { .. }
+            | Input::AudioAdvanced { .. }
+            | Input::SegmentOpened { .. }
+            | Input::AudioClosed { .. }
+            | Input::AudioFailed { .. }
+                if late =>
+            {
+                "late: audio"
+            }
+            _ => return,
+        };
+        self.visit(race);
+    }
+}
+
+proptest! {
+    // `PROPTEST_CASES` can only raise the number of cases.
+    #![proptest_config(ProptestConfig {
+        cases: ProptestConfig::default().cases.max(2000),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn invariants_hold_for_any_sequence_of_inputs((steps, finale) in scenario()) {
+        World::play(steps, finale);
+    }
+}
+
+/// The property above is worth something only if its sequences get to the
+/// states where things can go wrong. With a fixed seed, so that it cannot fail
+/// by chance. `--nocapture` prints the counts.
+#[test]
+fn generator_reaches_every_state() {
+    const SEQUENCES: u32 = 2000;
+    const AT_LEAST: u32 = 20;
+
+    let mut runner = TestRunner::new_with_rng(
+        ProptestConfig::default(),
+        TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+    );
+    let mut visits = BTreeMap::<String, u32>::new();
+    for _ in 0..SEQUENCES {
+        let (steps, finale) = scenario().new_tree(&mut runner).unwrap().current();
+        for (what, count) in World::play(steps, finale).visits {
+            *visits.entry(what).or_default() += count;
+        }
+    }
+    for (what, count) in &visits {
+        println!("{count:>7}  {what}");
+    }
+
+    let mut expected: Vec<String> = [
+        "idle, unloaded",
+        "idle, loading",
+        "idle, loaded",
+        "shutting down",
+        "model changed while loading",
+        "model changed while loaded",
+        "end: Keyword",
+        "end: Stop",
+        "end: NoSpeech",
+        "end: Timeout",
+        "end: Busy",
+        "end: Cancelled",
+        "end: Internal",
+        "end: MicDenied",
+        "end: AudioFault",
+        "end: ModelUnavailable",
+        "end: Engine",
+        "race: listen while draining",
+        "race: stop while draining",
+        "race: cancel while draining",
+        "race: shutdown while draining",
+        "race: audio starts while draining",
+        "race: audio does not open while draining",
+        "race: audio fails while draining",
+        "race: audio closes while listening",
+        "race: keyword while draining",
+        "race: decode fails while draining",
+        "race: load fails while draining",
+        "race: load ends after its session",
+        "race: load fails after its session",
+        "race: timer expires during a session",
+        "late: idle timer",
+        "late: load",
+        "late: decode",
+        "late: segment",
+        "late: audio",
+    ]
+    .map(Into::into)
+    .into();
+    for phase in [
+        "listening, silent",
+        "listening, speaking",
+        "draining, closing",
+        "draining, closed",
+    ] {
+        for model in ["loading", "loaded"] {
+            for segments in ["none", "some"] {
+                // With the capture closed and nothing to decode it is over.
+                if (phase, segments) != ("draining, closed", "none") {
+                    expected.push(format!("{phase}, {model}, {segments} undecoded"));
+                }
+            }
+        }
+    }
+    let rare: Vec<_> = expected
+        .iter()
+        .filter(|what| visits.get(*what).copied().unwrap_or(0) < AT_LEAST)
+        .collect();
+    assert!(rare.is_empty(), "too few visits: {rare:?}");
+}

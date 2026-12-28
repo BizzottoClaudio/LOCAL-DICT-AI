@@ -72,6 +72,8 @@
 mod run;
 
 #[cfg(test)]
+mod properties;
+#[cfg(test)]
 mod tests;
 
 use std::mem;
