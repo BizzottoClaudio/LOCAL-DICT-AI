@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Without arguments it installs what rust-toolchain.toml asks for.
+      - &toolchain
+        run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - &clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - &test
+        run: cargo test --workspace --locked
+
+  # The repository is private and these minutes cost more, so they run only on
+  # main and on request: `gh workflow run ci.yml --ref <branch>`.
+  desktop:
+    name: ${{ matrix.name }}
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM
+            os: macos-latest
+          - name: Windows x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *toolchain
+      - *clippy
+      - *test

@@ -1,0 +1,16 @@
+[package]
+name = "ldictd"
+description = "Dictation daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ldict-core.workspace = true
+ldict-engine.workspace = true
+ldict-ipc.workspace = true
+ldict-proto.workspace = true

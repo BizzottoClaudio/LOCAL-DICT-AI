@@ -1,0 +1,21 @@
+[package]
+name = "ldict-engine"
+description = "Engine, VAD, audio source and clock seams, with scripted implementations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Real implementations, off by default so that test builds stay fast. The
+# dependencies are added with the versions chosen by spike 2.
+transcribe-cpp = []
+microphone = []
+
+[dependencies]
+hound.workspace = true
+ldict-proto.workspace = true
+thiserror.workspace = true

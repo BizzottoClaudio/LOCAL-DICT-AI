@@ -1,0 +1,18 @@
+[package]
+name = "ldict-core"
+description = "Pure logic: normalizer, keyword matcher, segmenter, session state machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ldict-proto.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
