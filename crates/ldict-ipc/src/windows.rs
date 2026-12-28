@@ -233,7 +233,8 @@ impl Read for PipeReader {
         }
         while let Some(pipe) = self.shared.pipe() {
             match pipe.read(buffer, &mut self.done, &self.shared.closed) {
-                // An empty write of the peer, not the end of the stream.
+                // According to the documentation, an empty write of the peer and
+                // not the end of the stream. In practice a byte pipe ignores it.
                 Ok(0) => {}
                 Ok(count) => return Ok(count),
                 // Interrupted by a local shutdown.
@@ -258,7 +259,7 @@ struct PipeWriter {
 
 impl Write for PipeWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // The peer would take an empty write for the end of the stream.
+        // Even on a closed connection, like the other transports.
         if bytes.is_empty() {
             return Ok(0);
         }

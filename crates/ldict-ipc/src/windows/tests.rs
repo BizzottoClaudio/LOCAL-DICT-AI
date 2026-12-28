@@ -431,7 +431,8 @@ fn write_times_out_when_the_peer_does_not_read() {
     a.writer.set_write_timeout(Some(timeout)).unwrap();
     let start = Instant::now();
     let accepted = fill(&mut *a.writer);
-    assert!(start.elapsed() >= timeout);
+    // The system may wake up a thread one clock tick, about 16 ms, too early.
+    assert!(start.elapsed() >= timeout - Duration::from_millis(20));
     assert!(accepted > 0);
 
     // The connection survives, with the bytes that fitted.
@@ -450,11 +451,12 @@ fn writes_that_time_out_leave_no_trace() {
         .unwrap();
     // The period is a prime, so any lost or repeated piece shows.
     let byte = |i: usize| (i % 251) as u8;
+    let pattern: Vec<u8> = (0..251 + 200_000).map(byte).collect();
     let writer = thread::spawn(move || {
         let (mut sent, mut timeouts) = (0, 0);
         while timeouts < TIMEOUTS {
-            let bytes: Vec<u8> = (sent..sent + 1 + sent % 50_000).map(byte).collect();
-            match a.writer.write(&bytes) {
+            let bytes = &pattern[sent % 251..][..1 + sent % 200_000];
+            match a.writer.write(bytes) {
                 Ok(count) => sent += count,
                 Err(error) => {
                     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
