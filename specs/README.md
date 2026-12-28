@@ -16,8 +16,8 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 
 ## Stato
 
-| Spec | Macchina | Dipende da |
-|---|---|---|
-| 01 fondamenta | Mac | - |
-| 02 spike permesso microfono | Mac | - |
-| 03 spike runtime Windows | PC-HOME | - |
+| Spec | Macchina | Dipende da | Stato |
+|---|---|---|---|
+| 01 fondamenta | Mac | - | in corso |
+| 02 spike permesso microfono | Mac | - | integrata; mancano le prove dell'utente |
+| 03 spike runtime Windows | PC-HOME | - | in corso |
