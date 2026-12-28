@@ -1,0 +1,197 @@
+# LOCAL-DICT-AI: progetto dei test
+
+Accompagna `PLAN.md`. Nasce dalla revisione avversaria del piano: ogni problema trovato lì ha qui il test che lo intercetta. Microfono reale, permessi di sistema e avvio al login non girano in CI, quindi la suite è costruita attorno a sostituti deterministici.
+
+## Principi
+
+- Nessuna attesa reale nei test veloci: il tempo avanza con i campioni della sorgente audio a copione.
+- La logica sta in moduli puri (normalizzatore, matcher, segmentatore, macchina a stati) testati per proprietà; socket, pipe e processi reali hanno pochi test, con scadenze larghe.
+- Ogni guasto ha un comportamento atteso scritto: testo parziale restituito, exit code, microfono chiuso, daemon riutilizzabile.
+- La suite stessa viene verificata con mutation testing.
+- I test sono tarati sull'uso previsto: ascolti di 15–20 secondi, al più qualche minuto. Non ci sono test specifici per sessioni più lunghe; il tetto di durata è coperto solo come regola (`max_duration_*`).
+
+## Cuciture richieste da M1
+
+| Cucitura | A cosa serve |
+|---|---|
+| Nucleo della sessione come macchina a stati pura | Test per proprietà su sequenze di eventi, senza I/O |
+| `Clock` iniettato; timeout di sessione in campioni audio | Timeout, idle e watchdog senza attese reali |
+| `AudioSource` a copione: WAV più guasti a un dato offset | Device perso, stallo, permesso negato |
+| Trait `Vad`: probabilità a copione oppure Silero reale | Segmentazione deterministica |
+| `Engine` a copione: testo per segmento, ritardo, errore, blocco fino all'annullamento | Guasti e corse del motore |
+| Trasporto in memoria oltre a socket e pipe reali | Protocollo senza sistema operativo |
+| `LDICT_HOME` e URL base del downloader sostituibile | Isolamento dei test e server di download locale |
+| `ServiceManager` e `PermissionProbe` dietro trait | Logica di servizio e permessi senza launchd né registro |
+| Daemon avviabile in primo piano con socket, motore e sorgente scelti da riga di comando | Test a scatola nera sui binari veri |
+
+## Livello 1: moduli puri (Linux, macOS, Windows; a ogni push)
+
+### Test per proprietà
+
+**Normalizzatore** (stringhe Unicode arbitrarie)
+- Idempotente.
+- Produce solo `[a-z0-9 ]` con spazi singoli.
+- Non cambia aggiungendo punteggiatura o maiuscole.
+- Non va mai in panico.
+
+**Matcher** (parole, keyword, partizione casuale in segmenti con motivo di chiusura)
+- Lo stop scatta se e solo se un segmento chiuso per silenzio termina con la keyword su confine di parola.
+- Non scatta mai su un taglio forzato.
+- L'esito non dipende dai segmenti precedenti.
+- La concatenazione dei segmenti emessi è uguale al testo finale.
+- Senza `--keep-keyword` il testo finale è il flusso meno la keyword.
+
+**Segmentatore** (sequenze di probabilità VAD e parametri)
+- Segmenti ordinati e disgiunti.
+- Ogni frame di parlato coperto una sola volta, tagli forzati compresi.
+- Lunghezza entro il tetto.
+- Risultato identico per qualunque spezzettamento dei blocchi in ingresso.
+
+**Macchina a stati** (sequenze casuali di listen, stop, cancel, disconnessione, segmento chiuso, decodifica riuscita o fallita, guasto della sorgente, timer, idle, caricamento riuscito o fallito, arresto)
+- Al più una sessione attiva.
+- Microfono aperto solo con sessione attiva.
+- Ogni `listen` riceve esattamente un esito terminale e nulla dopo.
+- Mai uno scaricamento del modello a sessione attiva.
+- Si torna sempre a idle con i buffer liberati.
+
+**Codec del protocollo**
+- Andata e ritorno.
+- Byte arbitrari e righe enormi non causano panico né memoria illimitata.
+- Invarianza allo spezzettamento.
+
+**Download**
+- Per ogni punto di interruzione e ripresa, o il file finale ha l'hash giusto o non esiste.
+
+### Casi nominati
+
+| Area | Test |
+|---|---|
+| Segmenti corti | `short_keyword_segment_after_pause_emits_no_duplicate_text` |
+| Stop | `keyword_at_tail_of_forced_cut_does_not_stop`; `keyword_mid_sentence_does_not_stop`; `keyword_split_by_pause_does_not_stop_and_stays_in_text`; `jsonl_segments_concat_equals_end_text` |
+| Keyword | `keyword_empty_after_normalization_is_usage_error`; `apostrophe_and_hyphen_normalize_to_space`; `diacritics_fold_matches_both_ways`; `keyword_boost_off_by_default` |
+| Taglio a 30 s | `forced_cut_picks_latest_vad_minimum_in_last_5s`; `forced_cut_has_no_overlap` |
+| Exit code | tabella `exit_code_matrix` (ogni `stop_reason` × testo vuoto o no × formato); `keyword_only_utterance_exits_0_with_empty_text`; `noise_only_session_exits_1`; `max_duration_exits_7_with_partial_text` |
+| Timeout | `max_duration_default_applies_without_flag`; `no_speech_timeout_fires_in_audio_time`; `no_speech_timer_disarms_only_on_nonempty_text` |
+| Idle | `idle_fire_during_listen_start_never_unloads_in_session`; `idle_zero_disables_unload` |
+| Allucinazioni | `blocklisted_hallucination_segment_is_dropped` (se lo spike 3 introduce la lista) |
+| Giunzione | file di riferimento `segment_join_punctuation` |
+| Lingua | `default_language_from_config_reaches_engine` |
+
+## Livello 2: daemon e CLI a scatola nera (macOS ARM e Windows x64; a ogni push)
+
+Binari veri, motore e sorgente a copione, socket e pipe reali.
+
+### Sessione e concorrenza
+
+- `n_simultaneous_listens_exactly_one_ready_rest_busy`: 8 client sbloccati da una barriera, 200 iterazioni. Atteso: un solo `ready`, sette exit 4, nessun exit 3, sorgente aperta una volta.
+  - Variante con caricamento del modello trattenuto.
+  - Variante in cui il vincitore si disconnette subito: alla fine il daemon è idle e un nuovo `listen` riesce.
+- `stop_with_stale_session_id_is_rejected`; `stop_without_session_exits_9`; `cancel_by_session_id_frees_orphan_session`.
+- `ready_emitted_on_first_chunk_not_on_model_load`; `speech_during_model_load_is_transcribed`; `slow_first_chunk_delays_ready`.
+- `permission_not_determined_exits_5_without_opening`.
+- `blocked_client_is_cancelled_after_write_timeout_and_audio_keeps_flowing`.
+- `stdout_closed_by_consumer_is_silent_cancel`.
+
+### Iniezione di guasti
+
+| Guasto | Quando | Atteso |
+|---|---|---|
+| Device perso | Al campione N | Exit 8 con testo parziale, microfono chiuso, daemon riutilizzabile |
+| Stallo della sorgente | A sessione aperta | Errore entro la soglia |
+| Permesso negato | All'apertura | Exit 5 |
+| Motore che si blocca | In decodifica | `cancel` torna entro un tempo limite misurato |
+| Motore che va in errore o in panico | Sul segmento N | I segmenti prima di N arrivano al chiamante |
+| Caricamento del modello fallito | All'avvio della sessione | Exit 6 |
+| Daemon ucciso | In caricamento, ascolto, decodifica, chiusura | La CLI non resta appesa, stampa i segmenti ricevuti, exit 70; un nuovo daemon riparte pulito |
+| CLI uccisa | In ogni stato | Microfono chiuso entro un secondo, anche su named pipe |
+| Download interrotto | Connessione chiusa a metà, risposta 416, disco pieno, hash sbagliato | Nessun file finale corrotto |
+| Salto dell'orologio in avanti | Da inattivo e a sessione aperta | Comportamento uguale sui due sistemi |
+
+### Istanza unica, sicurezza, ciclo di vita
+
+- `stale_socket_file_is_recovered`; `two_daemons_race_exactly_one_survives`.
+- `socket_dir_is_0700_and_socket_0600`; `existing_0755_dir_is_tightened_at_startup` (macOS).
+- `pipe_created_with_reject_remote_and_first_instance`; `concurrent_clients_never_see_pipe_busy` (Windows).
+- `autostarted_daemon_does_not_hold_caller_stdout`; `autostarted_daemon_survives_caller_exit` (Windows).
+- `listen_without_vad_model_reports_which_model`.
+- Scelta del microfono: `default_device_is_system_default_at_session_start`; `devices_list_marks_system_default`; `explicit_device_by_id_or_name_is_used`; `explicit_missing_device_exits_5`; `configured_missing_device_falls_back_to_system_default`; `ready_reports_device_in_use`.
+- `rm_loaded_model_unloads_first`; `concurrent_pull_same_id_single_writer`; `relative_model_path_resolved_by_cli`; `hash_mismatch_leaves_no_final_file`.
+- `protocol_version_mismatch_exit_3`; `restart_works_against_older_protocol`.
+- Snapshot dello schema JSON di ogni comando di interrogazione.
+
+### Codifica dell'output su Windows
+
+- `text_stdout_to_pipe_is_utf8_under_cp850_cp1252_and_no_console`: il motore a copione emette "perché è già più così, città 😀"; si confrontano i byte grezzi con l'UTF-8 atteso, senza BOM. Tre varianti: code page 850, code page 1252, processo senza console. Stesso controllo per `jsonl` e stderr.
+- `accented_keyword_argument_roundtrip_on_windows`: `--stop-keyword "così è"` arriva intatto al matcher.
+
+### Compilazione del motore reale
+
+- Build con il motore reale (Metal su Mac, CPU su Windows) e un test di fumo senza modello.
+- Settimanale o a richiesta: `windows_vulkan_clean_build` con Vulkan SDK fissato.
+
+## Livello 3: modello reale, solo sulle macchine dell'utente
+
+Attivato da `LDICT_REAL_MODELS=<dir>`; lanciato a mano con uno script che salva un report per milestone, su Mac e su PC-HOME (CPU e GPU).
+
+### Corpus
+
+Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
+
+- Circa 20–30 minuti di dettatura reale in italiano con termini inglesi, in brani da 15–20 s, ciascuno chiuso dalla keyword, più due o tre brani di 2–3 minuti. Il corpus negativo è lo stesso audio con le code tagliate.
+- Minimo di registrazioni reali:
+  - 60 keyword, almeno 20 per forma (detta da sola dopo una pausa; in coda alla frase);
+  - registrate con il microfono predefinito del sistema, in due sessioni distinte; se l'utente usa anche un secondo microfono, almeno 20 anche con quello;
+  - 10 frasi con la keyword a metà;
+  - 10 quasi-keyword ("alla fine della dettatura", "fine settimana");
+  - 5–10 keyword con esitazione interna;
+  - clip di rumore senza parlato (tosse, tastiera).
+- Le varianti sintetiche (pause da 300 a 1200 ms, rumore, guadagno) e le voci TTS servono a testare la soglia di silenzio e la normalizzazione. Non contano nella stima degli stop mancati: la stessa registrazione incollata dopo dieci clip diverse è una prova sola.
+
+### Criteri, fissati dopo lo spike 3
+
+- Stop mancati: al più x su n keyword reali.
+- Falsi stop: zero sul corpus negativo, sulle frasi con keyword a metà e sulle quasi-keyword.
+- Nessun testo inventato sulle clip di rumore.
+- WER entro tolleranza per modello.
+- Latenze, che per ascolti brevi sono la misura principale: p95 del ritardo di stop; tempo fra `listen` e `ready` a modello caldo e a freddo.
+- Tenuta: 200 sessioni brevi consecutive e 200 cicli carica, trascrivi, scarica, con memoria stabile; GPU utilizzabile dopo la sospensione.
+
+## Verifica della suite: mutation testing
+
+- `cargo-mutants` solo su normalizzatore, matcher, segmentatore e macchina a stati.
+- Criterio: zero mutanti non catturati, salvo una lista di esclusioni in cui ognuna ha un motivo scritto. Guardia numerica: almeno il 90% dei mutanti validi catturati.
+- Cadenza: a fine milestone e settimanale, su runner Linux.
+
+## Checklist manuale
+
+1. macOS: il prompt del permesso è attribuito al bundle (`launchctl procinfo`) e il permesso sopravvive a riavvio, nuova build e sostituzione del bundle.
+2. Revoca del permesso a daemon attivo: exit 5.
+3. Avvio al login su entrambi i sistemi; il daemon riparte dopo essere stato ucciso.
+4. Dettatura reale con stop su keyword con il microfono predefinito di sistema; poi con un altro dispositivo scelto con `--device`, e cambiando il predefinito di sistema fra una sessione e l'altra.
+5. Scollegare il device e sospendere la macchina a sessione aperta.
+6. Windows: interruttore privacy del microfono disattivato; Smart App Control con binari non firmati; GPU scelta mostrata da `doctor`.
+7. Aggiornamento dei binari con il daemon in esecuzione.
+
+## Dove gira cosa
+
+| Dove | Cosa |
+|---|---|
+| Linux ospitato, a ogni push | fmt, clippy, livello 1 |
+| macOS ARM e Windows x64 ospitati, a ogni push | Livello 1 e livello 2 |
+| Ospitati, settimanale o a richiesta | Build Vulkan pulita, mutation testing, proprietà con molti casi |
+| Solo macchine dell'utente | Livello 3 e checklist manuale |
+
+- Il repo può essere pubblico: in quel caso i runner ospitati standard sono gratuiti (dalla documentazione GitHub citata dal revisore, non ricontrollata).
+- Le macchine dell'utente sono il Mac di sviluppo (M4 Pro) e PC-HOME, raggiungibile da T3 Code. Su entrambe girano anche i livelli 1 e 2 durante lo sviluppo, senza aspettare la CI.
+- Con il repo pubblico il corpus vocale e i GGUF restano fuori dal repo, in una directory indicata da variabile d'ambiente.
+
+## Criteri di uscita per milestone
+
+| Milestone | Test che entrano | Criterio di uscita |
+|---|---|---|
+| M0 | Corpus e script di misura | Soglie numeriche fissate; piano B dello spike 1 scritto; misure dello spike 2 raccolte |
+| M1 | Cuciture; livello 1 completo; livello 2 su sessione, concorrenza, guasti, istanza unica, permessi del socket, UTF-8 | CI verde sui due sistemi; criterio di mutation testing; livello 3 sopra soglia con Parakeet; voci 1, 4, 5 della checklist |
+| M2 | Ciclo di vita dei modelli, proprietà del download, selezione GPU | Livello 3 sui quattro modelli, su CPU e GPU |
+| M3 | Avvio automatico, versione di protocollo, schema JSON dei comandi | Voci 2, 3, 6, 7 della checklist |
+| M4 | Idle unload con orologio finto, `--silence-timeout`, `--cancel-on-stdin-eof` | CI verde; livello 3 ripetuto |
+| M5 | Test dello script di build | Checklist completa sui binari consegnati |

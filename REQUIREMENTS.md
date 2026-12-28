@@ -4,6 +4,11 @@ Servizio locale di dettatura: ascolta il microfono e trascrive. È pensato per e
 
 ## Requisiti
 
+### Uso previsto
+- Gestire interazioni vocali dentro le applicazioni.
+- Un ascolto dura tipicamente 15–20 secondi e al più qualche minuto.
+- Le dettature molto più lunghe non sono un obiettivo: se funzionano bene, ma non vanno ottimizzate né testate in modo specifico.
+
 ### Piattaforme
 - macOS ARM (Apple Silicon).
 - Windows.

@@ -1,0 +1,228 @@
+# LOCAL-DICT-AI: piano di implementazione
+
+Piano derivato da `REQUIREMENTS.md`. È passato per un confronto fra due agenti (due giri), una revisione avversaria da parte di un terzo agente (due giri) e le risposte dell'utente del 2026-12-28. Il progetto dei test è in `TEST-PLAN.md`. `ldict` (CLI) e `ldictd` (daemon) sono nomi provvisori.
+
+## Vincoli decisi dall'utente
+
+- Uso solo sulle proprie macchine, senza account Apple Developer a pagamento: niente notarizzazione, niente installer.
+- Macchine: Mac Apple Silicon (M4 Pro) e PC-HOME, Windows x64 con CPU AMD e GPU NVIDIA RTX 5070. Windows ARM64 è fuori ambito.
+- La keyword ferma l'ascolto solo quando chiude la frase (detta e seguita da una pausa).
+- Dettatura in italiano con termini tecnici inglesi.
+- Uso: interazioni vocali dentro le applicazioni. Un ascolto dura tipicamente 15–20 secondi e al più qualche minuto. Le dettature più lunghe non sono un obiettivo.
+
+Conseguenza dell'ultimo vincolo: contano il tempo fra `listen` e l'inizio della cattura e il ritardo dello stop, non la resa su audio lungo.
+
+## Decisioni
+
+| Tema | Scelta | Motivo |
+|---|---|---|
+| Linguaggio | Rust, un workspace con due eseguibili | Su Windows il daemon deve essere sottosistema GUI (nessuna console) e la CLI sottosistema console |
+| Runtime di inferenza | `transcribe-cpp` (binding Rust di transcribe.cpp, MIT), versione bloccata, dietro una feature di compilazione | È l'unico verificato con tutti e quattro i modelli su macOS (Metal) e Windows. La feature tiene veloci le build di test, che non compilano ggml |
+| Astrazione motore | Un solo runtime, dietro un trait `Engine` | Serve al motore a copione dei test e come via d'uscita se transcribe.cpp si rivela immaturo |
+| Nucleo della sessione | Macchina a stati pura (`evento -> stato + effetti`), senza I/O, con un solo proprietario dello stato del modello | Corse e casi limite diventano testabili senza microfono, socket né attese reali |
+| IPC | Socket Unix su macOS, named pipe su Windows; JSON lines; una connessione per comando | HTTP su localhost esporrebbe il microfono a qualunque processo o pagina web |
+| Contratto pubblico | La CLI. Il protocollo sul socket è privato, con versione intera | Si può cambiare il protocollo senza rompere i consumatori |
+| Avvio al login | macOS: LaunchAgent per-utente che lancia `ldictd` dentro un bundle `.app` minimale. Windows: chiave `HKCU\...\Run` | Un Windows Service gira in session 0 e non vede il microfono; su macOS il permesso microfono va a un bundle firmato |
+| Cattura audio | `handy-recorder` dietro un trait `AudioSource`; ripiego su cpal + rubato | Rileva device perso, stallo e sospensione e legge lo stato del permesso; è giovane, si conferma nello spike 2 |
+| Segmentazione | Silero VAD; il segmento si chiude per silenzio; un solo tetto di lunghezza a 30 s | Parakeet, Whisper e Qwen3-ASR non sono modelli streaming |
+| Stop keyword | Ricerca nel testo di un singolo segmento chiuso per silenzio | Vedi "Regole di stop" |
+| Concorrenza | Una sessione alla volta; la seconda fallisce subito con exit 4 e il chiamante ritenta | Un microfono, un modello in memoria |
+| Modelli | Catalogo incorporato nel binario, download esplicito, un solo modello caricato | Nessun download a sorpresa al primo `listen` |
+| Idle unload | Sì, configurabile, default 1 ora, 0 lo disattiva | Costa un timer; il wake è il `listen` successivo |
+
+## Risposte alle questioni aperte dei requisiti
+
+- **Durata dell'idle:** configurabile, default 1 ora.
+- **Keyword nel testo:** rimossa di default insieme alla punteggiatura residua; `--keep-keyword` la conserva.
+- **Streaming o solo finale:** testo finale su stdout di default; con `--format jsonl` un evento per ogni segmento chiuso. Niente parziali dentro il segmento: non sono richiesti.
+- **Lingue:** italiano con termini inglesi come caso di test principale. Lingua di default `it` in configurazione per Whisper e Qwen3-ASR; Parakeet v3 la rileva da solo e ignora l'indicazione.
+
+## Architettura
+
+```
+app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
+                                                   |- AudioSource: microfono | sorgente a copione
+                                                   |- Vad + segmentatore
+                                                   |- Engine: transcribe-cpp | motore a copione
+                                                   |- matcher keyword
+                                                   |- gestore modelli (catalogo, download, idle unload)
+```
+
+### Sessione di ascolto
+
+- La cattura parte subito e l'audio viene bufferizzato mentre il modello carica. Il microfono è aperto solo durante la sessione.
+- Microfono: di default il dispositivo di input predefinito del sistema, letto all'inizio di ogni sessione. In alternativa uno scelto fra quelli rilevati dal sistema:
+  - `devices list` elenca id e nome di ogni dispositivo e indica il predefinito;
+  - `--device` accetta id o nome; in configurazione si può fissare un dispositivo preferito;
+  - un `--device` esplicito che non esiste dà exit 5; un dispositivo preferito in configurazione che non è collegato fa ripiegare sul predefinito di sistema;
+  - l'evento `ready` riporta il dispositivo effettivamente usato.
+- Ogni sessione ha un id, scelto dal chiamante con `--session-id` o generato. `stop` e `cancel` possono indicarlo, così uno `stop` in ritardo non chiude la sessione di un'altra applicazione.
+- Il daemon manda ogni segmento alla CLI appena è pronto, anche in modalità `text`. La CLI accumula: se il daemon muore o l'audio si guasta, il chiamante riceve comunque il testo dettato fino a quel punto, con un exit code di errore.
+- Un guasto a sessione aperta (device perso, stallo, sospensione, errore del motore) chiude la sessione. Non si tenta il recupero su un altro device.
+- I timeout di sessione si contano in campioni audio, non con l'orologio di sistema: si comportano allo stesso modo sui due sistemi e nei test.
+- Tetto di durata di default 5 minuti, configurabile, attivo da M1.
+- Se il chiamante non legge l'output, il daemon annulla la sessione dopo un timeout di scrittura invece di bloccare la cattura.
+
+### Segmenti
+
+- Chiusura per silenzio: soglia fissata dallo spike 3 (stima 500–700 ms), con un minimo di 400 ms in configurazione e 300 ms di pre-roll.
+- Tetto a 30 s: taglio nel punto di minima probabilità VAD degli ultimi 5 s (a parità, il più recente), senza sovrapposizione.
+- Ogni segmento è decodificato da solo. Niente contesto anteposto: duplicherebbe il testo, e Whisper e Qwen3-ASR non hanno timestamp di token per ritagliarlo.
+- I segmenti si uniscono con uno spazio; la punteggiatura resta quella del modello.
+
+### Regole di stop
+
+- La keyword vale solo se sta per intero in coda a un singolo segmento chiuso per silenzio. Un taglio a 30 s non ferma mai l'ascolto.
+- Il matcher non ha stato fra un segmento e l'altro. La keyword viene tolta prima di emettere il segmento, quindi i segmenti concatenati sono sempre uguali al testo finale.
+- Normalizzazione: NFKC, minuscole, diacritici rimossi, punteggiatura e apostrofi sostituiti da uno spazio, spazi compattati. Match esatto su confini di parola.
+- Una keyword che dopo la normalizzazione è vuota è un errore d'uso.
+- Limiti noti, da documentare:
+  - un'esitazione dentro la keyword più lunga della soglia di silenzio ("fine", pausa, "dettatura") non ferma, e le due parole restano nel testo;
+  - una keyword a cavallo del taglio a 30 s non ferma.
+- Passare le keyword al modello come vocabolario preferito (`RunOptions::vocabulary`) è spento di default: può far "sentire" la keyword dove non c'è. Si attiva per famiglia di modello solo se lo spike 3 lo giustifica.
+
+### Avvio, istanza unica e sicurezza
+
+- macOS: directory del socket 0700, verificata a ogni avvio (proprietario, non symlink), `bind` con umask 077. Se il file socket esiste, il daemon prova a connettersi e lo rimuove solo se nessuno risponde.
+- Windows: pipe creata con `FILE_FLAG_FIRST_PIPE_INSTANCE` e `PIPE_REJECT_REMOTE_CLIENTS`, DACL per il solo utente, sempre un'istanza in ascolto.
+- Avvio dalla CLI: su macOS solo tramite `launchctl kickstart`, mai per fork, altrimenti il permesso microfono finisce attribuito al terminale. Su Windows processo staccato, senza handle ereditati, fuori dal job del chiamante quando possibile; la CLI ritenta la connessione con attesa crescente.
+- Permesso microfono: se lo stato è "non ancora deciso", `listen` esce con 5 e rimanda a `doctor`. Il prompt lo provoca il daemon su richiesta di `doctor`, mai la CLI.
+- Aggiornamento: lo script di build ferma il daemon, sostituisce i file per rename e lo riavvia. `service restart` passa da launchctl o dal PID, non dal protocollo, così funziona anche contro un daemon vecchio.
+
+### Riservatezza e percorsi
+
+- L'audio vive solo in memoria e viene liberato a fine sessione. Nessun file temporaneo, nessuna cronologia. I log non contengono il testo trascritto, salvo livello debug attivato a mano.
+- Modelli, `config.toml` e log sotto `~/Library/Application Support/<app>/` e `~/Library/Logs/<app>/` su macOS, `%LOCALAPPDATA%\<app>\` e `%APPDATA%\<app>\` su Windows. La radice si può spostare con `LDICT_HOME`.
+
+## Contratto della CLI
+
+```
+ldict listen [--stop-keyword <testo>]...   ripetibile
+             [--session-id <id>]
+             [--model <id|percorso.gguf>] [--language <codice>]
+             [--vocabulary <termine>]...   ripetibile
+             [--timeout <s>] [--no-speech-timeout <s>] [--silence-timeout <s>]
+             [--format text|jsonl] [--keep-keyword] [--device <nome>]
+ldict stop   [--session <id>]
+ldict cancel [--session <id>]
+ldict status
+ldict devices list
+ldict models list | pull <id> | rm <id> | default <id>
+ldict service install | uninstall | start | stop | restart
+ldict config path
+ldict logs path
+ldict doctor
+```
+
+- `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
+- `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude dopo N secondi di silenzio successivi al parlato.
+- `--vocabulary` passa al modello i termini tecnici da preferire.
+- I comandi di interrogazione (`status`, `devices list`, `models list`, `doctor`, avanzamento di `pull`) accettano `--format json`.
+- `status` mostra id, PID del client ed età della sessione in corso.
+- L'output è sempre UTF-8 senza BOM, qualunque sia la code page della console.
+
+Eventi di `listen --format jsonl`:
+
+| Evento | Quando | Campi principali |
+|---|---|---|
+| `model_ready` | Modello carico | |
+| `ready` | Primo blocco audio ricevuto: da qui il parlato viene catturato | `session_id`, `device` |
+| `segment` | Segmento chiuso e trascritto | `text`, `close_reason` (`silence`, `forced`), `gap_ms` |
+| `end` | Fine sessione | `text` (autoritativo), `stop_reason`, `keyword`, `error_kind` |
+
+`stop_reason`: `keyword`, `stop`, `silence`, `no_speech`, `timeout`, `error`.
+
+| Exit code | Significato | Testo su stdout |
+|---|---|---|
+| 0 | Sessione conclusa | Sì (vuoto solo se è stata detta soltanto la keyword) |
+| 1 | Nessun testo: testo finale vuoto e stop non dovuto a keyword | No |
+| 2 | Uso errato | No |
+| 3 | Daemon irraggiungibile o protocollo non allineato: non è partito nulla, si può ritentare | No |
+| 4 | Occupato | No |
+| 5 | Microfono negato, non ancora autorizzato o assente | No |
+| 6 | Modello non disponibile (non scaricato o non caricabile) | No |
+| 7 | Troncato alla durata massima | Sì, parziale |
+| 8 | Guasto audio a sessione aperta | Sì, parziale |
+| 9 | `stop` o `cancel` senza sessione corrispondente | No |
+| 70 | Errore interno, compreso il daemon che muore a sessione aperta | Sì, parziale |
+| 130 | Annullato | No |
+
+## Modelli
+
+Dimensioni e WER vengono dalle schede di transcribe.cpp v0.6.0, ricontrollate dal revisore. Pesi GGUF su `huggingface.co/handy-computer`.
+
+| Modello | Dimensione (Q8_0) | Licenza | WER italiano (FLEURS) |
+|---|---|---|---|
+| Parakeet TDT 0.6b v3 | 740 MB | CC-BY-4.0 | 3,02% |
+| Whisper Small | 270 MB | Apache-2.0 | 7,97% |
+| Whisper Large v3 Turbo | 886 MB | MIT | 2,77% |
+| Qwen3-ASR 1.7B | 2,19 GB | Apache-2.0 | 2,68% |
+
+- Catalogo: id, URL con commit fissato, dimensione, SHA-256, licenza, lingue, backend minimo. Una quantizzazione per modello.
+- Il modello VAD (Silero v6.2, 1 MB) è un GGUF separato: viaggia dentro il binario e viene estratto al primo avvio.
+- Download eseguito dal daemon con avanzamento, ripresa, file `.part`, rename atomico, verifica dell'hash e un solo scrittore per id.
+- `models rm` scarica prima il modello dalla memoria. I percorsi relativi di `--model` li rende assoluti la CLI.
+
+## Milestone
+
+### M0: tre spike
+
+1. **Permesso microfono su macOS.** Daemon minimo in un bundle `.app` firmato, lanciato da LaunchAgent e risvegliato da Terminale e da un'altra app. Si prova un certificato self-signed di lunga durata, poi un certificato Apple Development da Apple ID gratuito.
+   - Superato se il permesso è attribuito al bundle (`launchctl procinfo`) e sopravvive a riavvio e a una nuova build.
+   - Piano B se nessun certificato lo fa persistere: si riconcede il permesso con `doctor` dopo ogni build.
+   - Bundle e LaunchAgent dello spike restano il modo di eseguire il daemon su macOS già da M1.
+2. **Runtime e cattura.**
+   - Build con Metal su Mac; su PC-HOME build CPU, Vulkan (versione del Vulkan SDK fissata; oggi la [#343](https://github.com/handy-computer/transcribe.cpp/issues/343) rompe la build pulita) e CUDA, documentato solo per Linux ma [riportato funzionante su Windows](https://github.com/handy-computer/transcribe.cpp/issues/241).
+   - Misure sui quattro modelli: tempo fra `listen` e `ready` a modello caldo e a freddo, tempo di decodifica, caricamento a freddo, latenza di annullamento, memoria su 200 cicli carica, trascrivi, scarica, GPU dopo la sospensione, scelta della GPU se è presente anche una grafica integrata.
+   - Cattura con `handy-recorder`, staccando il device e sospendendo la macchina a sessione aperta.
+   - Produce: backend GPU per Windows e versione di `transcribe-cpp` da bloccare.
+3. **Qualità e stop in italiano.** Corpus descritto in `TEST-PLAN.md`: circa 20–30 minuti di dettatura reale in brani da 15–20 secondi, conservati come corpus di regressione.
+   - Produce: modello di default, soglia di silenzio scelta insieme alla latenza di stop, necessità di una lista di blocco per le allucinazioni di Whisper, durata minima di parlato, boosting acceso o spento per famiglia di modello.
+   - I criteri sono scritti come "x errori su n registrazioni reali", non come percentuali.
+
+### M1: fetta verticale su entrambi i sistemi
+
+- Nucleo a stati puro con tutte le cuciture di test.
+- `listen` con stop su keyword, id di sessione, `--timeout` e `--no-speech-timeout`, testo finale ed eventi `jsonl`.
+- `stop`, `cancel`, `status`; rifiuto se occupato.
+- Guasti a sessione aperta con testo parziale e relativi exit code.
+- Istanza unica, socket orfano, permessi del socket, VAD incorporato, output UTF-8.
+- macOS: daemon nel bundle con LaunchAgent. Windows: CPU con Parakeet v3.
+- Microfono: solo il predefinito di sistema.
+- Modello caricato da un GGUF scaricato a mano.
+
+Fatta quando: CI verde sui due sistemi; criterio di mutation testing soddisfatto sui moduli puri; suite a modello reale sopra le soglie dello spike 3 con Parakeet su Mac e PC-HOME; voci 1, 4 e 5 della checklist manuale.
+
+### M2: modelli e GPU
+
+Catalogo, `models list|pull|rm|default`, ciclo di vita dei file, i quattro modelli, GPU su Windows con il backend scelto nello spike 2, selezione del device GPU in configurazione, `--vocabulary`, lingua di default.
+
+### M3: servizio
+
+`service install|uninstall|start|stop|restart`, avvio al login, avvio automatico dalla CLI, `doctor`, scelta del microfono (`devices list`, `--device`, dispositivo preferito in configurazione), `--format json` sui comandi di interrogazione, versione di protocollo, aggiornamento dei binari a daemon attivo.
+
+### M4: rifiniture
+
+Idle unload, `--silence-timeout`, `--cancel-on-stdin-eof` (annulla la sessione quando l'applicazione chiamante chiude lo stdin, cioè anche se va in crash).
+
+### M5: consegna sulle proprie macchine
+
+Script di build che produce il bundle `.app` firmato e lo zip Windows, pagina di documentazione per le applicazioni chiamanti, checklist manuale ripetuta sui binari consegnati.
+
+## Rischi
+
+| Rischio | Verifica |
+|---|---|
+| Permesso microfono macOS non persistente senza identità di firma stabile | Spike 1. Che un certificato self-signed basti è un'assunzione non verificata |
+| transcribe.cpp ha otto mesi, è 0.x, ha un solo manutentore di fatto e la build Vulkan pulita oggi è rotta | Spike 2; versione bloccata; trait `Engine`; M1 su Windows in CPU |
+| Falsi stop quando la keyword chiude davvero una frase dettata; mancati stop su keyword corte o con esitazione | Spike 3; consigliare keyword di due parole nella lingua parlata, per esempio "fine dettatura" |
+| Whisper che inventa testo su rumori brevi (tosse, tastiera) | Spike 3 su clip di rumore; lista di blocco e durata minima di parlato |
+| Qualità su italiano con termini inglesi | Spike 3; `--vocabulary` |
+| Pesi ospitati da una sola organizzazione Hugging Face | Hash e commit bloccati; copia d'archivio dei quattro GGUF |
+
+## Punti ancora aperti
+
+- Cattura audio: `handy-recorder` o cpal + rubato, lo decide lo spike 2.
+- Backend GPU su Windows: Vulkan o CUDA, lo decide lo spike 2.
+- Modello di default: Parakeet v3 come da requisiti, salvo esito dello spike 3.
+- Nomi definitivi di CLI e daemon.
