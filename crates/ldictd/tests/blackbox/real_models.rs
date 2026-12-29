@@ -23,6 +23,8 @@ const WAV: &str = "LDICT_REAL_WAV";
 
 const KEYWORD: &str = "fine dettatura";
 
+const TERM: &str = "Kubernetes";
+
 /// Long enough for a decode to be still in progress when it is cancelled.
 const SENTENCES: [&str; 2] = [
     "Domani mattina apriamo una nuova richiesta di modifica sul server e controlliamo \
@@ -129,6 +131,7 @@ impl Dictation {
         assert_eq!((daemon.code, &*daemon.stderr), (Some(0), ""));
         let log = home.log();
         assert!(!normalize(&log).contains(&self.word()), "{log}");
+        assert!(!log.contains(TERM), "{log}");
     }
 }
 
@@ -164,10 +167,10 @@ fn dictation_closed_by_the_keyword_is_transcribed() {
         for model in models.iter().filter(|m| file_name(m).contains(only)) {
             let daemon = Daemon::start_real(Home::new(), &dictation.wav);
             let start = Instant::now();
-            // All the models of the catalog support the vocabulary.
-            let mut arguments = vec!["listen", "--vocabulary"];
-            let word = dictation.word();
-            arguments.push(&word);
+            // All the models of the catalog support the vocabulary. The term is
+            // not one of the dictation because it can change what is heard next
+            // to it: with "documentazione" Qwen3-ASR hears "fine dittatura".
+            let mut arguments = vec!["listen", "--vocabulary", TERM];
             arguments.extend(dictation.arguments(model));
             let finished = daemon.home.run(&arguments);
             say_to_the_user(&format!(

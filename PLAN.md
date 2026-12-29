@@ -78,7 +78,8 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
 - Una keyword che dopo la normalizzazione è vuota è un errore d'uso.
 - Limiti noti, da documentare:
   - un'esitazione dentro la keyword più lunga della soglia di silenzio ("fine", pausa, "dettatura") non ferma, e le due parole restano nel testo;
-  - una keyword a cavallo del taglio a 30 s non ferma.
+  - una keyword a cavallo del taglio a 30 s non ferma;
+  - il vocabolario può cambiare come il modello sente la keyword: con `--vocabulary documentazione` Qwen3-ASR scrive "fine dittatura" e non ferma (voce sintetica, Metal). Da misurare nello spike 3.
 - Passare le keyword al modello come vocabolario preferito (`RunOptions::vocabulary`) è spento di default: può far "sentire" la keyword dove non c'è. Si attiva per famiglia di modello solo se lo spike 3 lo giustifica.
 
 ### Avvio, istanza unica e sicurezza
