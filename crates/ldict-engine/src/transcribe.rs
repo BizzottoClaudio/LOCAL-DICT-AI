@@ -146,11 +146,17 @@ impl TranscribeModel {
     /// the user is still speaking. Metal compiles them when the voice detector
     /// starts the library, and its first decode is only 0.3 seconds slower.
     fn warm_up(&mut self) -> transcribe_cpp::Result<()> {
-        let second = [0.0; ldict_proto::SAMPLE_RATE_HZ as usize];
-        match self.session.run(&second, &RunOptions::default()) {
-            Err(Error::OutputTruncated { .. } | Error::OutputRepetition { .. }) => Ok(()),
-            outcome => outcome.map(drop),
+        // Parakeet and Qwen3-ASR use other shaders for a short segment than
+        // for a long one. After these two any other length finds its own, or
+        // takes half a second more, once.
+        for seconds in [1, 15] {
+            let silence = vec![0.0; seconds * ldict_proto::SAMPLE_RATE_HZ as usize];
+            match self.session.run(&silence, &RunOptions::default()) {
+                Ok(_) | Err(Error::OutputTruncated { .. } | Error::OutputRepetition { .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
+        Ok(())
     }
 }
 
