@@ -11,6 +11,7 @@ mod store;
 mod tests;
 
 pub use catalog::{Backend, CATALOG, Model, find};
+pub use http::fetch;
 pub use store::{Progress, State, Store};
 
 use std::io;

@@ -79,6 +79,8 @@ fn usage_errors_exit_2_with_nothing_on_stdout() {
         &["service", "status"],
         &["doctor", "--format", "jsonl"],
         &["doctor", "--no-start"],
+        &["update", "now"],
+        &["update", "--format", "jsonl"],
     ] {
         let output = ldict(home.path(), arguments);
         assert_output(&output, 2, "");

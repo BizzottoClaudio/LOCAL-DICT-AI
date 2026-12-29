@@ -143,6 +143,8 @@ function Uninstall {
     Invoke-Ldict $Destination 'service', $action
     if ($LASTEXITCODE) { Fail 'the daemon does not stop: the programs were not removed' }
     Remove-Files '', '.old', '.new'
+    # Left by `ldict update`.
+    Get-ChildItem -LiteralPath $Destination -Filter 'ldict*.exe.*.replaced' | Remove-Item -Force
     if (-not (Get-ChildItem -Force -LiteralPath $Destination)) { Remove-Item -LiteralPath $Destination }
     Write-Output 'removed the programs; configuration, models and logs are still there'
 }

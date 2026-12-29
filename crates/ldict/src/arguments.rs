@@ -70,6 +70,18 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t)]
         format: ReportFormat,
     },
+    /// Install the latest release from GitHub, if it is newer, and restart the
+    /// daemon. If the new version does not start, the previous one comes back.
+    /// Refused during a dictation.
+    Update {
+        /// Only tell whether there is a newer release.
+        #[arg(long)]
+        check: bool,
+        /// `json` prints an object per line: the progress of the download, then
+        /// the outcome.
+        #[arg(long, value_enum, default_value_t)]
+        format: ReportFormat,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Subcommand)]

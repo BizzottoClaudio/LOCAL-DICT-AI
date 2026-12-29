@@ -10,6 +10,7 @@ mod link;
 mod listen;
 mod models;
 mod service;
+mod update;
 mod watch;
 
 use std::fmt::Display;
@@ -43,6 +44,7 @@ fn main() -> std::process::ExitCode {
         Command::Config(PathCommand::Path) => print_path(|paths| paths.config),
         Command::Logs(PathCommand::Path) => print_path(|paths| paths.log_file()),
         Command::Doctor { format } => doctor::run(format),
+        Command::Update { check, format } => update::run(check, format),
     };
     code.into()
 }

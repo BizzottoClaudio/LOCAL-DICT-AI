@@ -1,8 +1,6 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -10,8 +8,6 @@ use crate::http::{self, Message, Options};
 use crate::{CATALOG, Error, Model};
 
 const BASE_URL: &str = "https://huggingface.co";
-/// How long a cancellation can go unnoticed while the network is silent.
-const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// What the store has of a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,7 +247,7 @@ impl Store {
         let messages = http::get(url, start, &self.options);
         let mut received = start;
         loop {
-            match next(&messages, cancelled)? {
+            match http::next(&messages, cancelled)? {
                 Message::Head(head) => {
                     match head.status {
                         // The whole file, whatever was asked for.
@@ -316,24 +312,6 @@ impl Drop for Lock {
     fn drop(&mut self) {
         // If it fails, closing the file is what is left.
         let _ = self.0.unlock();
-    }
-}
-
-fn next(
-    messages: &Receiver<Result<Message, Error>>,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Message, Error> {
-    loop {
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
-        match messages.recv_timeout(CANCEL_POLL) {
-            Ok(message) => return message,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(Error::Network("the transfer thread ended".to_owned()));
-            }
-        }
     }
 }
 

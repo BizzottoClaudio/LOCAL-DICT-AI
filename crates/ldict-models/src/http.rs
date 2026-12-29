@@ -5,7 +5,7 @@
 //! but its connection, and ends at the next chunk or timeout.
 
 use std::io::Read;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::Duration;
 
@@ -21,6 +21,8 @@ const USER_AGENT: &str = "model-downloader/1.0";
 const CHUNK: usize = 128 * 1024;
 /// Chunks received but not yet written.
 const QUEUE: usize = 8;
+/// How long a cancellation can go unnoticed while the network is silent.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
@@ -69,6 +71,64 @@ pub(crate) fn get(url: String, start: u64, options: &Options) -> Receiver<Result
         let _ = sender.send(last);
     });
     receiver
+}
+
+/// Waits for the next message of [`get`].
+pub(crate) fn next(
+    messages: &Receiver<Result<Message, Error>>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Message, Error> {
+    loop {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match messages.recv_timeout(CANCEL_POLL) {
+            Ok(message) => return message,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::Network("the transfer thread ended".to_owned()));
+            }
+        }
+    }
+}
+
+/// Requests the whole of `url` and hands over its bytes as they come. For the
+/// files that are not models.
+///
+/// `cancelled` is polled, also while the network is silent.
+///
+/// # Errors
+///
+/// See [`Error`], and whatever `receive` returns.
+pub fn fetch(
+    url: &str,
+    https_only: bool,
+    receive: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Error> {
+    let options = Options {
+        https_only,
+        ..Options::default()
+    };
+    let messages = get(url.to_owned(), 0, &options);
+    let mut expected = None;
+    let mut received = 0;
+    loop {
+        match next(&messages, cancelled)? {
+            Message::Head(head) if head.status == 200 => expected = head.length,
+            Message::Head(head) => return Err(Error::Status(head.status)),
+            Message::Data(chunk) => {
+                received += chunk.len() as u64;
+                receive(&chunk)?;
+            }
+            Message::End if expected.is_none_or(|expected| expected == received) => return Ok(()),
+            Message::End => {
+                return Err(Error::Network(format!(
+                    "the connection closed after {received} bytes"
+                )));
+            }
+        }
+    }
 }
 
 fn agent(options: &Options) -> Agent {

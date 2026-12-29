@@ -50,7 +50,26 @@ Per usarlo da un'applicazione: [integrazione.md](integrazione.md).
 
 ## Aggiornare e togliere
 
-`powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1`, seguito da:
+Senza sorgenti né compilatore, dall'ultima [release](release.md):
+
+```powershell
+& $ldict update --check   # dice soltanto se ce n'è una più recente
+& $ldict update
+```
+
+Se la nuova versione non parte, torna da sola quella di prima. Durante una dettatura rifiuta, con exit 4.
+
+Anche la prima installazione può partire da una release, senza i requisiti qui sopra; serve il Microsoft Visual C++ Redistributable 2015-2022 x64, che spesso c'è già. Poi si riprende dal passo 2 della prima dettatura.
+
+```powershell
+$programs = "$env:LOCALAPPDATA\Programs\ldict"
+curl.exe -fLo "$env:TEMP\ldict.zip" https://github.com/BizzottoClaudio/LOCAL-DICT-AI/releases/latest/download/ldict-windows-x86_64.zip
+Expand-Archive "$env:TEMP\ldict.zip" $programs
+Remove-Item "$env:TEMP\ldict.zip", "$programs\version.txt"
+$ldict = "$programs\ldict.exe"
+```
+
+Dai sorgenti: `powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1`, seguito da:
 
 | Comando | Effetto |
 |---|---|
@@ -168,6 +187,8 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 | Script: `the C++ tools of Visual Studio are missing`, o CMake | Aggiungere «Sviluppo di applicazioni desktop con C++» con Visual Studio Installer |
 | Script: `the daemon is running from the build directory` | È in esecuzione una copia compilata nel repo: il messaggio dice come fermarla |
 | Script: `the new copy … does not answer` | Il motivo è nella riga sopra. Se è `config.toml`, correggerlo e ripetere il comando; altrimenti `rollback` |
+| `update`: `there is no release` | Non è ancora stata pubblicata una release |
+| `update`: `the new version does not start` | Il motivo è nella stessa riga. Se è `config.toml`, correggerlo e ripetere; la versione di prima è già tornata al suo posto |
 | Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
 | Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log |
 | Exit 3, `cannot start …` con `os error 225` | Microsoft Defender ha bloccato `ldictd.exe`: i dettagli sono in Sicurezza di Windows, Cronologia protezione. È successo durante i test del servizio, con `Behavior:Win32/Persistence.A!ml`: i programmi non sono firmati e si registrano per l'avvio al login. Se consentirlo lo decide chi usa il PC |

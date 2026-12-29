@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use crate::lifecycle::signal;
 use crate::support::{Finished, Process, cli_program, dictation, eventually, start};
+use crate::update::{Release, pack};
 
 /// What a copy of this program has to do: see [`child`].
 const ROLE: &str = "LDICT_TEST_ROLE";
@@ -912,4 +913,71 @@ fn doctor_finds_a_daemon_older_than_the_permission() {
     installation.run(&["service", "restart"]).assert(0, "");
     let (code, checks) = installation.examine(&installation.bundle());
     assert_eq!(code, 0, "{checks}");
+}
+
+/// A release whose daemon is these lines of shell.
+fn release(installation: &Installation, daemon: &str) -> Release {
+    let directory = installation.directory.join("release");
+    let _ = fs::remove_dir_all(&directory);
+    let bundle = directory.join("LDict.app");
+    installation.build(&bundle);
+    installation.replace_daemon(&bundle, daemon);
+    let label = &installation.label;
+    let info = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>{label}</string>
+  <key>CFBundleExecutable</key><string>ldictd</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+"#
+    );
+    fs::write(bundle.join("Contents/Info.plist"), info).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/macos/bundle.sh");
+    fs::copy(script, directory.join("bundle.sh")).unwrap();
+    Release::new(&pack(&directory))
+}
+
+/// The lines of shell of the installed daemon.
+fn installed_daemon(installation: &Installation) -> String {
+    fs::read_to_string(installation.bundle().join("Contents/MacOS/ldictd")).unwrap()
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn update_replaces_the_bundle_and_goes_back_if_it_does_not_start() {
+    let installation = Installation::new();
+    let update = |release: &Release| {
+        let mut update = installation.cli(&["update"]);
+        Process::spawn(release.offer(&mut update)).finish()
+    };
+    let working = |round| format!("# round {round}\nexec '{DAEMON}' \"$@\"");
+
+    // Not installed: nothing is looked for.
+    let finished = update(&Release::new(b""));
+    finished.assert(3, "");
+    assert!(finished.stderr.contains("service install"), "{finished:?}");
+
+    installation.run(&["service", "install"]).assert(0, "");
+    for round in 1..=2 {
+        let old = installation.daemon().unwrap();
+        let finished = update(&release(&installation, &working(round)));
+        finished.assert(0, "updated to ldict 999.0.0\n");
+        // From the second time on, for macOS it is still the same application.
+        let warned = finished.stderr.contains("signed with another certificate");
+        assert_eq!(warned, round == 1, "{finished:?}");
+        assert!(!is_running(old));
+        assert!(installed_daemon(&installation).contains(&format!("# round {round}\n")));
+        assert_eq!(installation.run(&["status"]).code, Some(0));
+    }
+
+    let finished = update(&release(&installation, "exit 3"));
+    finished.assert(70, "");
+    assert!(
+        finished.stderr.contains("the previous one is back"),
+        "{finished:?}"
+    );
+    assert!(installed_daemon(&installation).contains("# round 2\n"));
+    assert_eq!(installation.run(&["status"]).code, Some(0));
+    assert!(!installation.directory.join("LDict.app.old").exists());
 }

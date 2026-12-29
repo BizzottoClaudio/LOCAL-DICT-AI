@@ -129,6 +129,7 @@ ldict service install | uninstall | start | stop | restart
 ldict config path
 ldict logs path
 ldict doctor [--format text|json]
+ldict update [--check] [--format text|json]
 ```
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
@@ -151,6 +152,10 @@ ldict doctor [--format text|json]
   - Exit code: quello che darebbe `listen` per il primo `problem`; senza problemi, quello della prima voce `unknown` che potrebbe impedire di dettare; altrimenti 0, anche con `warning`. Un daemon fermo che `listen` può avviare è un `warning`.
   - `--format json` scrive un oggetto `{"checks": [{"check", "status", "message", "remedy", "error_kind"}], "paths": {"configuration", "models", "log"}}`, con ogni voce una volta sola e nell'ordine detto. `message` e `remedy` sono per le persone e possono cambiare. La forma è documentata in `crates/ldict-proto/src/doctor.rs`.
   - Su macOS il permesso si chiede solo in formato testo e con stdin, stdout e stderr su un terminale; altrimenti `doctor` dice come fare. Né testo dettato né termini del vocabolario compaiono mai.
+- `update` installa l'ultima release su GitHub, se la sua versione è maggiore, e riavvia il daemon; `--check` dice solo se c'è. È l'unico comando che cerca aggiornamenti, e solo quando lo si esegue. `docs/release.md`.
+  - Rifiuta con 4 durante una dettatura. Una release non raggiungibile o non utilizzabile dà 6, senza cambiare nulla. Se il nuovo daemon non risponde tornano i programmi di prima, ed è 70.
+  - macOS: solo dal bundle installato, altrimenti gli errori di `service`. Firma con il certificato locale, così il permesso del microfono resta.
+  - `--format json`: righe di avanzamento come `pull`, poi `{"state", "installed", "latest"}`, con `state` `up_to_date`, `available` o `updated`.
 - `status` mostra id, PID del client ed età della sessione in corso, e il dispositivo su cui è caricato il modello (`model_device`).
 - L'output è sempre UTF-8 senza BOM, qualunque sia la code page della console.
 
@@ -173,7 +178,7 @@ Eventi di `listen --format jsonl`:
 | 3 | Daemon irraggiungibile o in chiusura, o protocollo non allineato: non è partito nulla, si può ritentare | No |
 | 4 | Occupato: altra sessione in corso, modello in uso o altro comando sullo stesso modello | No |
 | 5 | Microfono negato, non ancora autorizzato, assente o ambiguo, o elenco dei microfoni non disponibile | No |
-| 6 | Modello non disponibile (non scaricato o non caricabile, lingua non supportata, GPU inesistente) o download fallito | No |
+| 6 | Modello non disponibile (non scaricato o non caricabile, lingua non supportata, GPU inesistente), o download fallito, anche di una release | No |
 | 7 | Troncato alla durata massima | Sì, parziale |
 | 8 | Guasto audio a sessione aperta | Sì, parziale |
 | 9 | `stop` o `cancel` senza sessione corrispondente | No |
