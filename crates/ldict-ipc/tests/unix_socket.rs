@@ -13,7 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ldict_ipc::unix::UnixTransport;
 use ldict_ipc::{BindError, ConnectError, Connection, Listener, Transport};
+use rustix::io::Errno;
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tempfile::TempDir;
 
 /// Long enough to never expire in a test that works.
@@ -162,6 +164,7 @@ fn child_process() {
     match std::env::var(CHILD_VARIABLE).as_deref() {
         Ok("daemon") => daemon_process(),
         Ok("sigpipe") => sigpipe_process(),
+        Ok("descriptors") => descriptors_process(),
         _ => {}
     }
 }
@@ -416,6 +419,65 @@ fn only_sockets_are_removed() {
 }
 
 #[test]
+fn lock_that_is_not_a_regular_file_is_refused_without_blocking() {
+    let (home, transport) = home();
+    let (lock, target) = (
+        home.path().join("run/ldictd.lock"),
+        home.path().join("target"),
+    );
+    // Makes `connect` look at the lock.
+    leave_orphan(home.path());
+    let check = || {
+        let transport = transport.clone();
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            assert!(matches!(
+                transport.connect(LONG),
+                Err(ConnectError::NotRunning)
+            ));
+            done.send(transport.bind()).unwrap();
+        });
+        assert_insecure(result.recv_timeout(LONG).expect("the lock file blocks"));
+    };
+
+    let status = Command::new("mkfifo").arg(&lock).status().unwrap();
+    assert!(status.success());
+    check();
+
+    fs::remove_file(&lock).unwrap();
+    symlink(&target, &lock).unwrap();
+    check();
+    assert!(!target.exists());
+    fs::write(&target, "").unwrap();
+    check();
+
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    check();
+}
+
+/// macOS allows hard links to the files of others, which stay theirs.
+#[test]
+#[cfg(target_os = "macos")]
+fn files_of_another_user_are_refused() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for (name, original) in [
+        ("ldictd.sock", "/private/var/run/mDNSResponder"),
+        ("ldictd.lock", "/private/etc/hosts"),
+    ] {
+        let (home, transport) = home();
+        let path = directory(home.path()).join(name);
+        fs::create_dir(directory(home.path())).unwrap();
+        fs::hard_link(original, &path).unwrap();
+        assert_eq!(fs::symlink_metadata(&path).unwrap().uid(), 0);
+        assert_insecure(transport.bind());
+        assert!(path.exists(), "{name}");
+    }
+}
+
+#[test]
 fn too_long_path_is_a_clear_error() {
     let (home, _) = home();
     let data = home.path().join("x".repeat(100));
@@ -478,6 +540,72 @@ fn connect_fails_at_once_without_a_daemon() {
     leave_orphan(home.path());
     not_running();
     assert!(start.elapsed() < LONG);
+}
+
+/// The daemon of another user is played by a service of the system.
+#[test]
+fn daemon_of_another_user_is_refused() {
+    let services = [
+        "/private/var/run/mDNSResponder",
+        "/run/systemd/journal/stdout",
+        "/run/dbus/system_bus_socket",
+    ];
+    let service = services.iter().find(|path| Path::new(path).exists());
+    let Some(service) = service.filter(|_| !rustix::process::geteuid().is_root()) else {
+        // A container without services, or nobody is another user.
+        assert!(!cfg!(target_os = "macos") || rustix::process::geteuid().is_root());
+        return;
+    };
+    let (home, transport) = home();
+    fs::create_dir(directory(home.path())).unwrap();
+    symlink(service, socket(home.path())).unwrap();
+    match transport.connect(LONG) {
+        Err(ConnectError::Io(error)) => {
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            // Said by the check, not by the permissions of the service.
+            assert!(error.to_string().contains("belongs to"), "{error}");
+        }
+        Err(error) => panic!("unexpected error: {error:?}"),
+        Ok(_) => panic!("{service} was taken for the daemon"),
+    }
+}
+
+/// In its own process, because it takes every descriptor.
+#[test]
+fn accept_waits_for_free_descriptors() {
+    let mut process = Process::spawn("descriptors");
+    assert_eq!(process.answer(), "accepted");
+    assert!(process.child.wait().unwrap().success());
+}
+
+fn descriptors_process() {
+    let limit = Rlimit {
+        current: Some(64),
+        ..getrlimit(Resource::Nofile)
+    };
+    setrlimit(Resource::Nofile, limit).unwrap();
+
+    let (_home, transport) = home();
+    let mut listener = transport.bind().unwrap();
+    let mut client = transport.connect(LONG).unwrap();
+    client.writer.write_all(b"hello").unwrap();
+    client.writer.shutdown();
+
+    let mut hoard = Vec::new();
+    let error = loop {
+        match fs::File::open("/dev/null") {
+            Ok(file) => hoard.push(file),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(Errno::from_io_error(&error), Some(Errno::MFILE));
+
+    let accepting = thread::spawn(move || read_all(&mut listener.accept().unwrap()));
+    thread::sleep(SETTLE);
+    assert!(!accepting.is_finished());
+    drop(hoard);
+    assert_eq!(accepting.join().unwrap(), b"hello");
+    eprintln!("accepted");
 }
 
 #[test]
