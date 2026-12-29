@@ -1,6 +1,6 @@
 # 20: rename to `local-dict-ai`
 
-Rename integrated in `main` and both installations switched over; the user's tests remain. On both systems, Mac and PC-HOME. Depends on 19. Ownership: the whole repo except `spikes/`, `docs/spikes/` and specs 01-19, which are history and stay as they are.
+Rename integrated in `main` and both installations switched over; dictation works on the Mac, the other user's tests remain. On both systems, Mac and PC-HOME. Depends on 19. Ownership: the whole repo except `spikes/`, `docs/spikes/` and specs 01-19, which are history and stay as they are.
 
 Reviewed by an adversarial agent on 29/12/2026.
 
