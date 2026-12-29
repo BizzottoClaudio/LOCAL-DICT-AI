@@ -15,7 +15,7 @@ Windows x64 con una GPU che ha un driver Vulkan. Il daemon è un normale process
 
 In PowerShell, dalla radice del repo:
 
-1. **Compilare e installare** (circa 5 minuti la prima volta). Lo script mette i programmi in `%LOCALAPPDATA%\Programs\ldict`, fuori dal repo, e avvia il daemon. Non apre finestre.
+1. **Compilare e installare** (5-10 minuti la prima volta). Lo script mette i programmi in `%LOCALAPPDATA%\Programs\ldict`, fuori dal repo, e avvia il daemon. Non apre finestre.
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1 install
