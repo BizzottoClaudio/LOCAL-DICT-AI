@@ -34,4 +34,4 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 11 catalogo e download | PC-HOME | 03 | integrata |
 | 12 comandi dei modelli | PC-HOME | 09, 11 | integrata |
 | 13 GPU, lingua e vocabolario | PC-HOME | 12 | integrata |
-| 14 scelta del microfono | PC-HOME | 10, 13 | in corso |
+| 14 scelta del microfono | PC-HOME | 10, 13 | integrata |
