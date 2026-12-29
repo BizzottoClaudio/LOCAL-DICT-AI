@@ -121,10 +121,11 @@ fn describe(report: &StatusReport) -> String {
             )
         },
     );
-    let model = match report.model {
-        ModelState::Unloaded => "not loaded",
-        ModelState::Loading => "loading",
-        ModelState::Loaded => "loaded",
+    let model = match (report.model, &report.model_device) {
+        (ModelState::Unloaded, _) => "not loaded".into(),
+        (ModelState::Loading, _) => "loading".into(),
+        (ModelState::Loaded, None) => "loaded".into(),
+        (ModelState::Loaded, Some(device)) => format!("loaded on {device}"),
     };
     format!("session: {session}\nmodel: {model}")
 }

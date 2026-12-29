@@ -300,6 +300,8 @@ fn blocked_client_is_cancelled_after_write_timeout_and_audio_keeps_flowing() {
         stop_keywords: Vec::new(),
         keep_keyword: false,
         model: None,
+        language: None,
+        vocabulary: Vec::new(),
         max_duration_ms: None,
         no_speech_timeout_ms: None,
     });

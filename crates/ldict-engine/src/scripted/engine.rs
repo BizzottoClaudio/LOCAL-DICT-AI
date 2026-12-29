@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::Gate;
-use crate::{CancelToken, DecodeOptions, Engine, LoadError, Model, TranscribeError, lock};
+use crate::{
+    CPU, CancelToken, DecodeOptions, Engine, LoadError, Model, ModelTraits, TranscribeError, lock,
+};
 
 /// An engine that recites texts instead of transcribing.
 ///
@@ -18,6 +20,7 @@ pub struct ScriptedEngine {
 
 #[derive(Debug)]
 struct Shared {
+    traits: ModelTraits,
     decodes: Mutex<VecDeque<DecodeStep>>,
     log: EngineLog,
 }
@@ -136,15 +139,32 @@ pub enum EngineCall {
 }
 
 impl ScriptedEngine {
-    /// An engine whose loads all succeed.
+    /// An engine whose loads all succeed, with models that run on the CPU and
+    /// accept any option.
     pub fn new(decodes: impl IntoIterator<Item = DecodeStep>) -> Self {
         Self {
             loads: VecDeque::new(),
             shared: Arc::new(Shared {
+                traits: ModelTraits {
+                    device: CPU.into(),
+                    languages: None,
+                    vocabulary: true,
+                },
                 decodes: Mutex::new(decodes.into_iter().collect()),
                 log: EngineLog::default(),
             }),
         }
+    }
+
+    /// Describes the models.
+    ///
+    /// # Panics
+    ///
+    /// If a model is already loaded.
+    pub fn with_traits(mut self, traits: ModelTraits) -> Self {
+        let shared = Arc::get_mut(&mut self.shared).expect("an engine not in use yet");
+        shared.traits = traits;
+        self
     }
 
     /// Scripts the first loads.
@@ -176,6 +196,10 @@ impl Engine for ScriptedEngine {
 struct ScriptedModel(Arc<Shared>);
 
 impl Model for ScriptedModel {
+    fn traits(&self) -> ModelTraits {
+        self.0.traits.clone()
+    }
+
     /// # Panics
     ///
     /// If the script says so.
@@ -229,6 +253,7 @@ mod tests {
         let log = engine.log();
         let italian = DecodeOptions {
             language: Some("it".into()),
+            vocabulary: vec!["Rust".into()],
         };
 
         let mut model = engine.load(Path::new("a.gguf")).unwrap();

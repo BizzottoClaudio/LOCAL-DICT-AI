@@ -91,7 +91,7 @@ fn pull(id: String, format: ReportFormat) -> ExitCode {
                 error_kind,
                 message,
             },
-            Ok(Reply::Event(_) | Reply::Status(_) | Reply::Models(_)) => {
+            Ok(Reply::Event(_) | Reply::Warning { .. } | Reply::Status(_) | Reply::Models(_)) => {
                 Failure::unexpected_reply()
             }
             Err(_) if cancellation.is_cancelled() => {

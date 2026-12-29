@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
 
 use ldict_core::matcher::Matched;
 use ldict_core::session::{ClientId, Input, LoadId, RunId, SegmentId};
-use ldict_engine::{DecodeOptions, Engine, Model, TranscribeError};
+use ldict_engine::{Engine, Model, TranscribeError};
 use ldict_models::Store;
-use ldict_proto::CloseReason;
+use ldict_proto::{CloseReason, SAMPLE_RATE_HZ};
 
 use super::run::RunData;
 use super::{Message, Panicked, contain, models};
@@ -35,7 +36,6 @@ pub enum EngineCommand {
 
 pub struct EngineWorker {
     engine: Box<dyn Engine>,
-    options: DecodeOptions,
     store: Store,
     inbox: Sender<Message>,
     /// `None` also after a failure, until the next load.
@@ -51,15 +51,9 @@ struct Loaded {
 }
 
 impl EngineWorker {
-    pub fn new(
-        engine: Box<dyn Engine>,
-        options: DecodeOptions,
-        store: Store,
-        inbox: Sender<Message>,
-    ) -> Self {
+    pub fn new(engine: Box<dyn Engine>, store: Store, inbox: Sender<Message>) -> Self {
         Self {
             engine,
-            options,
             store,
             inbox,
             loaded: None,
@@ -69,7 +63,7 @@ impl EngineWorker {
     pub fn run(mut self, commands: &Receiver<EngineCommand>) {
         for command in commands {
             let outcome = match command {
-                EngineCommand::Load { load, model } => Some(Message::Input(self.load(load, model))),
+                EngineCommand::Load { load, model } => Some(self.load(load, model)),
                 EngineCommand::Decode {
                     run,
                     segment,
@@ -102,19 +96,33 @@ impl EngineWorker {
         }
     }
 
-    fn load(&mut self, load: LoadId, path: PathBuf) -> Input {
+    fn load(&mut self, load: LoadId, path: PathBuf) -> Message {
         // Never two models in memory.
         self.unload();
         log::info!("loading {}", path.display());
+        let start = Instant::now();
         match load_model(&mut *self.engine, &path) {
             Ok(model) => {
-                log::info!("loaded {}", path.display());
-                self.loaded = Some(Loaded { load, path, model });
-                Input::ModelLoaded { load }
+                let traits = model.traits();
+                log::info!(
+                    "loaded {} on {} in {} ms",
+                    path.display(),
+                    traits.device,
+                    start.elapsed().as_millis()
+                );
+                self.loaded = Some(Loaded {
+                    load,
+                    path: path.clone(),
+                    model,
+                });
+                Message::ModelLoaded {
+                    load,
+                    model: super::LoadedModel { path, traits },
+                }
             }
             Err(message) => {
                 log::error!("{message}");
-                Input::ModelLoadFailed { load, message }
+                Message::Input(Input::ModelLoadFailed { load, message })
             }
         }
     }
@@ -131,8 +139,15 @@ impl EngineWorker {
         let samples = data.take(segment)?;
         let Loaded { load, model, .. } = self.loaded.as_mut()?;
         let load = *load;
-        let message = match contain(|| model.transcribe(&samples, &self.options, data.cancel())) {
+        let start = Instant::now();
+        let message = match contain(|| model.transcribe(&samples, data.options(), data.cancel())) {
             Ok(Ok(text)) => {
+                log::info!(
+                    "run {}: decoded {:.1} s of audio in {} ms",
+                    run.0,
+                    samples.len() as f64 / f64::from(SAMPLE_RATE_HZ),
+                    start.elapsed().as_millis()
+                );
                 let Matched { text, keyword } = data.matcher().apply(&text, close_reason);
                 return Some(Input::SegmentDecoded {
                     run,

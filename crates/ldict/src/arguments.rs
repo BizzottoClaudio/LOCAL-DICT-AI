@@ -6,6 +6,7 @@ use std::path;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use ldict_proto::options::{check_language, check_term};
 use ldict_proto::{ListenRequest, SessionId};
 
 /// Local dictation: turns speech into text.
@@ -77,6 +78,15 @@ pub struct ListenArguments {
     /// GGUF file.
     #[arg(long, value_name = "ID|PATH", value_parser = model)]
     model: Option<String>,
+    /// Language spoken, such as `it`, instead of the configured one. Parakeet
+    /// detects it on its own.
+    #[arg(long, value_name = "CODE", value_parser = language)]
+    language: Option<String>,
+    /// Term that the model should prefer, for example a technical one, written
+    /// as it should appear. Can be repeated: the first ones count more. Added
+    /// to the configured ones.
+    #[arg(long, value_name = "TERM", value_parser = term)]
+    vocabulary: Vec<String>,
     /// Maximum duration of the session.
     #[arg(long, value_name = "SECONDS", value_parser = milliseconds)]
     timeout: Option<NonZeroU64>,
@@ -114,6 +124,8 @@ impl From<ListenArguments> for ListenRequest {
             stop_keywords: arguments.stop_keywords,
             keep_keyword: arguments.keep_keyword,
             model: arguments.model,
+            language: arguments.language,
+            vocabulary: arguments.vocabulary,
             max_duration_ms: arguments.timeout,
             no_speech_timeout_ms: arguments.no_speech_timeout,
         }
@@ -137,6 +149,16 @@ fn model(model: &str) -> Result<String, String> {
     path.into_os_string()
         .into_string()
         .map_err(|path| format!("not valid Unicode: {}", path.display()))
+}
+
+fn language(code: &str) -> Result<String, String> {
+    check_language(code).map_err(|error| error.to_string())?;
+    Ok(code.into())
+}
+
+fn term(term: &str) -> Result<String, String> {
+    check_term(term).map_err(|error| error.to_string())?;
+    Ok(term.into())
 }
 
 /// Parses a number of seconds, possibly with decimals.
@@ -178,6 +200,9 @@ mod tests {
             "--timeout=90",
             "--no-speech-timeout=2.5",
             "--keep-keyword",
+            "--language=en",
+            "--vocabulary=pull request",
+            "--vocabulary=caffè",
         ])
         .unwrap();
         assert_eq!(request.stop_keywords, ["fine dettatura", "così è"]);
@@ -187,6 +212,8 @@ mod tests {
         assert_eq!(request.no_speech_timeout_ms, NonZeroU64::new(2_500));
         assert!(request.keep_keyword);
         assert_eq!(request.model, None);
+        assert_eq!(request.language.as_deref(), Some("en"));
+        assert_eq!(request.vocabulary, ["pull request", "caffè"]);
     }
 
     #[test]
@@ -229,6 +256,10 @@ mod tests {
             "--session-id=",
             "--model=",
             "--format=json",
+            "--language=",
+            "--language=italiano",
+            "--vocabulary=",
+            "--vocabulary=<|endoftext|>",
         ] {
             let error = listen(&[argument]).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{argument}");

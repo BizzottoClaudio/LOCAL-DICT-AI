@@ -184,7 +184,10 @@ fn jsonl_lines_come_out_at_once() {
 fn status_reports_the_session() {
     let mut daemon = Daemon::start(&json!({"sessions": [mute()]}));
     let status = |daemon: &Daemon| daemon.home.run(&["status", "--format", "json"]);
-    status(&daemon).assert(0, "{\"session\":null,\"model\":\"unloaded\"}\n");
+    status(&daemon).assert(
+        0,
+        "{\"session\":null,\"model\":\"unloaded\",\"model_device\":null}\n",
+    );
     let text = daemon.home.run(&["status"]);
     text.assert(0, "session: none\nmodel: not loaded\n");
 
@@ -201,9 +204,9 @@ fn status_reports_the_session() {
         0,
         &format!(
             "{{\"session\":{{\"id\":\"a1\",\"client_pid\":{pid},\"age_ms\":61500}},\
-             \"model\":\"loaded\"}}\n"
+             \"model\":\"loaded\",\"model_device\":\"CPU\"}}\n"
         ),
     );
-    let text = format!("session: a1, process {pid}, 61 s\nmodel: loaded\n");
+    let text = format!("session: a1, process {pid}, 61 s\nmodel: loaded on CPU\n");
     daemon.home.run(&["status"]).assert(0, &text);
 }

@@ -8,6 +8,7 @@
 mod faults;
 mod lifecycle;
 mod models;
+mod options;
 mod output;
 #[cfg(feature = "transcribe-cpp")]
 mod real_models;

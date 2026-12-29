@@ -7,6 +7,7 @@
 //! | [`event`] | Public: printed verbatim by `ldict listen --format jsonl` |
 //! | [`exit`] | Public: the exit codes of `ldict` |
 //! | [`models`] | Public: printed verbatim by `ldict models` with `--format json` |
+//! | [`options`] | Public: the limits of the options |
 //! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`] |
 //! | [`codec`] | Private, except that the version stays readable by every version |
 //!
@@ -17,6 +18,7 @@ pub mod event;
 pub mod exit;
 pub mod message;
 pub mod models;
+pub mod options;
 
 pub use event::{CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, SessionId, StopReason};
 pub use exit::ExitCode;
@@ -25,7 +27,7 @@ pub use models::{ModelFile, ModelInfo, PullProgress};
 
 /// Version of the private protocol. Bump it on every incompatible change to
 /// [`message`], [`event`] or [`models`]; peers with different versions refuse to talk.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Sample rate of all audio in the workspace. Audio is always mono `f32`, so
 /// one sample is one unit of session time.

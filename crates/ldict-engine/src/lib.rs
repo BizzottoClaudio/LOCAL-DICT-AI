@@ -27,7 +27,7 @@ mod vad;
 pub use audio::{AudioEvent, AudioFault, AudioSink, AudioSource, Capture, OpenError};
 pub use cancel::CancelToken;
 pub use clock::{Clock, SystemClock};
-pub use engine::{DecodeOptions, Engine, LoadError, Model, TranscribeError};
+pub use engine::{CPU, DecodeOptions, Engine, Gpu, LoadError, Model, ModelTraits, TranscribeError};
 pub use vad::{Vad, VadError};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

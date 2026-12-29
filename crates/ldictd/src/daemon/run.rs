@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ldict_core::matcher::StopMatcher;
 use ldict_core::session::SegmentId;
-use ldict_engine::CancelToken;
+use ldict_engine::{CancelToken, DecodeOptions};
 use ldict_proto::SAMPLE_RATE_HZ;
 
 /// Cap on the audio of a session that waits for the engine: ten minutes, 38
@@ -14,6 +14,7 @@ pub const MAX_WAITING_SAMPLES: usize = 10 * 60 * SAMPLE_RATE_HZ as usize;
 /// opened and emptied, once and for all, when the run is released.
 pub struct RunData {
     matcher: StopMatcher,
+    options: DecodeOptions,
     /// Triggered by the release.
     cancel: CancelToken,
     /// The closed segments that wait for the engine. `None` after the release.
@@ -25,9 +26,10 @@ pub struct RunData {
 pub struct TooFarBehind;
 
 impl RunData {
-    pub fn new(matcher: StopMatcher) -> Self {
+    pub fn new(matcher: StopMatcher, options: DecodeOptions) -> Self {
         Self {
             matcher,
+            options,
             cancel: CancelToken::new(),
             waiting: Mutex::new(Some(HashMap::new())),
         }
@@ -35,6 +37,10 @@ impl RunData {
 
     pub fn matcher(&self) -> &StopMatcher {
         &self.matcher
+    }
+
+    pub fn options(&self) -> &DecodeOptions {
+        &self.options
     }
 
     pub fn cancel(&self) -> &CancelToken {
@@ -81,7 +87,8 @@ mod tests {
     use super::*;
 
     fn data() -> RunData {
-        RunData::new(StopMatcher::new(&[], false).unwrap())
+        let matcher = StopMatcher::new(&[], false).unwrap();
+        RunData::new(matcher, DecodeOptions::default())
     }
 
     #[test]
