@@ -37,7 +37,7 @@ pub(super) struct Run {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunModel {
     Loading(LoadId),
-    Loaded,
+    Loaded(LoadId),
 }
 
 #[derive(Debug)]
@@ -192,7 +192,7 @@ impl Run {
             close_reason,
             gap_ms,
         };
-        if self.model == RunModel::Loaded {
+        if let RunModel::Loaded(_) = self.model {
             fx.push(self.decode(&segment));
         }
         self.undecoded.push(segment);
@@ -200,17 +200,17 @@ impl Run {
 
     pub(super) fn model_loaded(&mut self, load: LoadId, fx: &mut Vec<Effect>) {
         if self.model == RunModel::Loading(load) {
-            self.model = RunModel::Loaded;
+            self.model = RunModel::Loaded(load);
             self.send(ListenEvent::ModelReady, fx);
             fx.extend(self.undecoded.iter().map(|segment| self.decode(segment)));
         }
     }
 
     /// Position in `undecoded` of a segment whose `Decode` was requested.
-    pub(super) fn decoding(&self, id: SegmentId) -> Option<usize> {
+    fn decoding(&self, id: SegmentId) -> Option<usize> {
         match self.model {
             RunModel::Loading(_) => None,
-            RunModel::Loaded => self.undecoded.iter().position(|segment| segment.id == id),
+            RunModel::Loaded(_) => self.undecoded.iter().position(|segment| segment.id == id),
         }
     }
 
@@ -263,7 +263,14 @@ impl Run {
             Phase::Draining {
                 reason,
                 capture_closed: true,
-            } => Flow::Break(reason.clone()),
+            } => Flow::Break(match reason {
+                // The no-speech timeout is not longer than the maximum
+                // duration: it had expired too, and was waiting for a text.
+                StopReason::Timeout if self.text.is_empty() && self.no_speech_timeout.is_some() => {
+                    StopReason::NoSpeech
+                }
+                reason => reason.clone(),
+            }),
             _ => Flow::Continue(()),
         }
     }

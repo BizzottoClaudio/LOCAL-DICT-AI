@@ -34,8 +34,8 @@
 //! - A keyword ends the session at its segment: later segments are dropped.
 //! - The text of `End` is the emitted segments joined by one space; it is
 //!   empty for a cancelled session.
-//! - After a decode failure the model is considered unusable and is unloaded
-//!   once the session is over.
+//! - After a decode failure the model is considered unusable: it is unloaded,
+//!   and the session that uses it, if any, ends at once.
 //!
 //! # Session time
 //!
@@ -44,8 +44,13 @@
 //!
 //! The no-speech timeout is disarmed only by a segment with text. When it
 //! expires while a segment is open or waiting to be decoded, the decision
-//! waits for that text. If both timeouts expire in the same block of audio,
-//! the shorter one counts, and the no-speech timeout if they are equal.
+//! waits for that text. If the maximum duration is reached meanwhile, the
+//! session drains and the reason is no speech if there was no text after all,
+//! the maximum duration otherwise. A stop or an audio fault that comes
+//! meanwhile is reported as such.
+//!
+//! If both timeouts expire in the same block of audio, the shorter one counts,
+//! and the no-speech timeout if they are equal.
 //!
 //! # Late inputs
 //!
@@ -53,6 +58,11 @@
 //! needs it any more. Runs, loads and idle timers are numbered: an input that
 //! names one that is not current is ignored. So is the outcome of a segment
 //! that is not being decoded, and the closing of one already closed.
+//!
+//! `DecodeFailed` is different, because it speaks of the model more than of the
+//! segment: it counts as long as the model it names is in memory, even if the
+//! session of the segment is over and even if another one is in progress. For
+//! this reason a decode that was cancelled must not be reported as failed.
 //!
 //! An `AudioOpenFailed` while draining counts as `AudioClosed`. An
 //! `AudioClosed` that nobody asked for counts as `AudioFailed`.
@@ -239,8 +249,15 @@ pub enum Input {
         /// The stop keyword found at its end.
         keyword: Option<String>,
     },
-    /// The engine failed on a segment, or panicked.
+    /// The engine failed on a segment, or panicked: the model is unusable.
+    ///
+    /// Must be sent even if the run is over, but never for a decode that was
+    /// cancelled (`TranscribeError::Cancelled` in `ldict-engine`), which says
+    /// nothing about the model and has no answer.
     DecodeFailed {
+        /// The load of the model that failed. Decides whether this input
+        /// counts; the run and the segment only tell where it happened.
+        load: LoadId,
         /// Run it belongs to.
         run: RunId,
         /// Its number.
@@ -312,7 +329,8 @@ pub enum Effect {
     },
 
     /// Transcribe a segment and apply the keyword matcher. Requested in
-    /// segment order. Answered by `SegmentDecoded` or `DecodeFailed`.
+    /// segment order. Answered by `SegmentDecoded` or `DecodeFailed`, or by
+    /// nothing if `Release` cancelled it.
     Decode {
         /// The current run.
         run: RunId,
@@ -390,6 +408,7 @@ enum RestingModel {
     /// Requested by a session that ended before the answer.
     Loading { load: LoadId, path: PathBuf },
     Loaded {
+        load: LoadId,
         path: PathBuf,
         /// The timer that will unload it. `None` if it stays forever.
         timer: Option<IdleId>,
@@ -497,19 +516,7 @@ impl Machine {
             } => self.advance(run, fx, |run, fx| {
                 run.segment_decoded(segment, &text, keyword, fx)
             }),
-            Input::DecodeFailed {
-                run,
-                segment,
-                message,
-            } => {
-                if self
-                    .current(run)
-                    .is_some_and(|run| run.decoding(segment).is_some())
-                {
-                    self.end_run(error(ErrorKind::Engine, message), fx);
-                    fx.push(Effect::UnloadModel);
-                }
-            }
+            Input::DecodeFailed { load, message, .. } => self.decode_failed(load, message, fx),
 
             Input::ModelLoaded { load } => self.model_loaded(load, fx),
             Input::ModelLoadFailed { load, message } => self.model_load_failed(load, message, fx),
@@ -539,7 +546,7 @@ impl Machine {
                 Some(run.info.clone()),
                 match run.model {
                     RunModel::Loading(_) => ModelState::Loading,
-                    RunModel::Loaded => ModelState::Loaded,
+                    RunModel::Loaded(_) => ModelState::Loaded,
                 },
             ),
             State::Idle(model) | State::ShuttingDown(model) => (
@@ -571,12 +578,12 @@ impl Machine {
         let id = RunId(take_number(&mut self.next_run));
         fx.push(Effect::OpenAudio { run: id });
         let model = match model {
-            RestingModel::Loaded { path, .. } if path == listen.model => {
+            RestingModel::Loaded { load, path, .. } if path == listen.model => {
                 fx.push(Effect::Send {
                     client: listen.client,
                     event: ListenEvent::ModelReady,
                 });
-                RunModel::Loaded
+                RunModel::Loaded(load)
             }
             RestingModel::Loading { load, path } if path == listen.model => RunModel::Loading(load),
             _ => {
@@ -600,6 +607,7 @@ impl Machine {
                     && *load == loaded
                 {
                     *model = RestingModel::Loaded {
+                        load: loaded,
                         path: mem::take(path),
                         timer: self.idle_timer.arm(fx),
                     };
@@ -618,6 +626,23 @@ impl Machine {
             State::Idle(model) | State::ShuttingDown(model) => {
                 if matches!(model, RestingModel::Loading { load, .. } if *load == failed) {
                     *model = RestingModel::Unloaded;
+                }
+            }
+        }
+    }
+
+    fn decode_failed(&mut self, failed: LoadId, message: String, fx: &mut Vec<Effect>) {
+        match &mut self.state {
+            State::Active(run) => {
+                if run.model == RunModel::Loaded(failed) {
+                    self.end_run(error(ErrorKind::Engine, message), fx);
+                    fx.push(Effect::UnloadModel);
+                }
+            }
+            State::Idle(model) | State::ShuttingDown(model) => {
+                if matches!(model, RestingModel::Loaded { load, .. } if *load == failed) {
+                    *model = RestingModel::Unloaded;
+                    fx.push(Effect::UnloadModel);
                 }
             }
         }
@@ -661,7 +686,8 @@ impl Machine {
         if let Some((model, path)) = self.end_run(reason, fx) {
             self.state = State::Idle(match model {
                 RunModel::Loading(load) => RestingModel::Loading { load, path },
-                RunModel::Loaded => RestingModel::Loaded {
+                RunModel::Loaded(load) => RestingModel::Loaded {
+                    load,
                     path,
                     timer: self.idle_timer.arm(fx),
                 },
