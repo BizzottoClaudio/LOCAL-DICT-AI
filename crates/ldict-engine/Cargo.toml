@@ -10,15 +10,25 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Real implementations, off by default so that test builds stay fast. The
-# dependencies are added with the versions chosen by spike 2.
-transcribe-cpp = []
+# Real implementations, off by default so that test builds stay fast.
+#
+# Speech models and voice detector: compiles ggml, needs CMake. On its own it
+# runs on the CPU; the others add a GPU.
+transcribe-cpp = ["dep:transcribe-cpp"]
+metal = ["transcribe-cpp", "transcribe-cpp/metal"]
+# Needs the Vulkan SDK 1.4.350.0: see docs/spikes/02-runtime-windows.md.
+vulkan = ["transcribe-cpp", "transcribe-cpp/vulkan"]
 microphone = []
 
 [dependencies]
 hound.workspace = true
 ldict-proto.workspace = true
 thiserror.workspace = true
+# The version measured by spike 2: the library is young and changes fast.
+transcribe-cpp = { version = "=0.6.0", default-features = false, optional = true }
 
 [target."cfg(unix)".dependencies]
 rustix = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
