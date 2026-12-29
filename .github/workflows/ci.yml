@@ -65,3 +65,26 @@ jobs:
       - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone
       # Says that it was skipped if the runner has no microphone.
       - run: cargo test --package ldict-engine --test microphone --locked --features microphone -- --ignored
+
+  # Compiles ggml, which takes minutes, so only on request. No models are
+  # downloaded: what runs is the voice detector, which is in the repository.
+  real-engine:
+    name: Real engine, ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM, Metal
+            os: macos-latest
+            features: ldictd/metal
+          - name: Windows x64, CPU
+            os: windows-latest
+            features: ldictd/transcribe-cpp
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *toolchain
+      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,${{ matrix.features }} -- -D warnings
+      - run: cargo test --workspace --locked --features ldictd/scripted,${{ matrix.features }}

@@ -22,8 +22,10 @@ pub trait Model: Send {
     /// ones. Blocks. The text is returned as the model wrote it, and is empty
     /// if it heard nothing.
     ///
-    /// Must return soon after `cancel` is triggered, also if that happened
-    /// before the call.
+    /// After `cancel` is triggered, or if it already was, it returns
+    /// [`TranscribeError::Cancelled`] as soon as the model allows. That can be
+    /// at the end of the decode: Parakeet and Qwen3-ASR do not stop halfway,
+    /// Whisper only after its encoder. Whoever cancels must not wait for it.
     ///
     /// # Errors
     ///

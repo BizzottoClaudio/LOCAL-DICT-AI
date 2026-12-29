@@ -369,7 +369,20 @@ impl Daemon {
     }
 
     pub fn start_in(home: Home, script: &Value) -> Self {
-        let process = Process::spawn(&mut home.daemon(script));
+        let command = home.daemon(script);
+        Self::spawn(home, command)
+    }
+
+    /// With the real engine and voice detector, listening to a WAV.
+    #[cfg(feature = "transcribe-cpp")]
+    pub fn start_real(home: Home, wav: &Path) -> Self {
+        let mut command = home.command(Path::new(env!("CARGO_BIN_EXE_ldictd")));
+        command.arg("--wav").arg(wav);
+        Self::spawn(home, command)
+    }
+
+    fn spawn(home: Home, mut command: Command) -> Self {
+        let process = Process::spawn(&mut command);
         process.stdout.wait_lines("listening", 1);
         Self { home, process }
     }
@@ -408,7 +421,9 @@ impl Daemon {
         self.process.stdout.wait_lines(prefix, count);
     }
 
-    /// What the daemon has reported so far.
+    /// What the daemon has reported so far. The latest lines may still be on
+    /// their way, even after a client has seen their effects: to look for a line
+    /// that must be there, [`wait`](Self::wait) for it first.
     pub fn observed(&self) -> Vec<String> {
         self.process
             .stdout

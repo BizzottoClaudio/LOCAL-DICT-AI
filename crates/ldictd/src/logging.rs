@@ -36,6 +36,10 @@ pub fn start(directory: &Path) -> Result<(), Box<dyn Error>> {
         // Libraries do not know what must stay out of the log.
         .filter_level(LevelFilter::Off)
         .filter_module(env!("CARGO_CRATE_NAME"), level)
+        // Except this one: from `warn` up, version 0.1.2 talks about devices,
+        // durations, lost frames, errors of the system and panics of our sink,
+        // which has never seen any text. To be checked again at every update.
+        .filter_module("handy_recorder", level.min(LevelFilter::Warn))
         .target(env_logger::Target::Pipe(Box::new(file)))
         .try_init()?;
     panic::set_hook(Box::new(|info| {

@@ -3,6 +3,8 @@ target/
 
 # Never in the repository: models, audio, voice corpus, certificates and keys.
 *.gguf
+# The voice detector, which is part of the program.
+!/crates/ldict-engine/assets/silero-vad-v6.2-F32.gguf
 *.gguf.part
 *.wav
 *.flac

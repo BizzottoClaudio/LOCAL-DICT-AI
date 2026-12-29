@@ -5,10 +5,13 @@ set -euo pipefail
 : "${SPIKE_DATA:?set SPIKE_DATA to a folder outside the repo}"
 HF=https://huggingface.co
 
+# Compared by hand: the sha256sum of macOS does not have the options of GNU.
+matches() { [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$2" ]; }
 fetch() { # url file sha256
-  echo "$3  $2" | sha256sum -c --status 2>/dev/null && return
+  matches "$2" "$3" && return
   curl -sSL --fail -o "$2" "$1"
-  echo "$3  $2" | sha256sum -c
+  matches "$2" "$3" || { echo "$2: wrong hash" >&2; return 1; }
+  echo "$2: OK"
 }
 model() { fetch "$HF/handy-computer/$1/resolve/$2/$3" "$3" "$4"; }
 
