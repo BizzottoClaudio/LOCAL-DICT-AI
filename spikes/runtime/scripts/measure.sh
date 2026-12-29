@@ -16,8 +16,10 @@ A=("$D"/audio/*.wav)
 X=${SPIKE_BIN:-$D/target-$B/release/runtime-spike}
 C="--backend $B --model $D/models/$M $L"
 O=$D/results/$B-$K-$W
+# The program can empty the file cache only on Windows.
+E=--evict-cache; [ "$(uname)" = Darwin ] && E=
 case $W in
-  bench)  "$X" bench $C --runs "${RUNS:-5}" --evict-cache --preread "${A[@]}" ;;
+  bench)  "$X" bench $C --runs "${RUNS:-5}" $E --preread "${A[@]}" ;;
   # Without the pre-read a cold load can take minutes.
   cold)   timeout 300 "$X" bench $C --runs 1 --evict-cache "${A[0]}" ;;
   idle)   "$X" bench $C --runs "${RUNS:-1}" --idle-ms 5000 "${A[@]}" ;;
