@@ -48,6 +48,8 @@ enum Step {
     ModelLoaded,
     ModelLoadFailed,
     IdleElapsed,
+    /// Asks to delete the file of this model.
+    RemoveModel(u8),
     Shutdown,
     /// Repeats an input of the past.
     Repeat(prop::sample::Index),
@@ -166,6 +168,7 @@ fn step() -> impl Strategy<Value = Step> {
         8 => Just(Step::ModelLoaded),
         1 => Just(Step::ModelLoadFailed),
         3 => Just(Step::IdleElapsed),
+        4 => (0..3_u8).prop_map(Step::RemoveModel),
         1 => prop::bool::weighted(0.1).prop_map(|now| {
             if now { Step::Shutdown } else { Step::AudioStarted }
         }),
@@ -190,6 +193,10 @@ fn device() -> DeviceInfo {
         id: "mic0".into(),
         name: "Built-in".into(),
     }
+}
+
+fn model_file(id: u8) -> PathBuf {
+    format!("/models/{id}.gguf").into()
 }
 
 fn session_name(id: u8) -> SessionId {
@@ -280,6 +287,8 @@ struct World {
     run: Option<OpenRun>,
     last_run: Option<RunId>,
     memory: Memory,
+    /// The file of the model in memory, or of the last one that was.
+    memory_file: PathBuf,
     last_load: Option<LoadId>,
     /// Models that failed while in memory.
     broken: HashSet<LoadId>,
@@ -302,6 +311,7 @@ impl World {
             run: None,
             last_run: None,
             memory: Memory::Empty,
+            memory_file: PathBuf::new(),
             last_load: None,
             broken: HashSet::new(),
             abandoned: None,
@@ -346,7 +356,7 @@ impl World {
                     client_pid: 77,
                     session_id: session_name(session_id),
                     started_at: Duration::ZERO,
-                    model: format!("/models/{model}.gguf").into(),
+                    model: model_file(model),
                     max_duration: max_secs.map(Duration::from_secs),
                     no_speech_timeout: no_speech_secs.map(Duration::from_secs),
                 })];
@@ -361,6 +371,12 @@ impl World {
                 return vec![Input::Cancel {
                     client: self.new_client(),
                     session_id: id.map(session_name),
+                }];
+            }
+            Step::RemoveModel(model) => {
+                return vec![Input::RemoveModel {
+                    client: self.new_client(),
+                    model: model_file(model),
                 }];
             }
             Step::Repeat(index) => {
@@ -481,7 +497,11 @@ impl World {
     fn is_late(&self, input: &Input) -> bool {
         let open = |run: &RunId| self.run.as_ref().filter(|open| open.id == *run);
         match input {
-            Input::Listen(_) | Input::Stop { .. } | Input::Cancel { .. } | Input::Shutdown => false,
+            Input::Listen(_)
+            | Input::Stop { .. }
+            | Input::Cancel { .. }
+            | Input::RemoveModel { .. }
+            | Input::Shutdown => false,
             Input::ClientGone { client } => {
                 self.run.as_ref().is_none_or(|open| open.client != *client)
             }
@@ -524,6 +544,14 @@ impl World {
                 });
                 Some((*client, found.then_some(()).ok_or(ErrorKind::NoSession)))
             }
+            Input::RemoveModel { client, .. } if self.shutting_down => {
+                Some((*client, Err(ErrorKind::DaemonUnreachable)))
+            }
+            Input::RemoveModel { client, model }
+                if self.run.is_some() && self.memory_file == *model =>
+            {
+                Some((*client, Err(ErrorKind::Busy)))
+            }
             _ => None,
         };
         let cancels = match &input {
@@ -545,20 +573,35 @@ impl World {
             _ => None,
         };
         let breaks = matches!(input, Input::DecodeFailed { .. });
+        // Either refused or executed.
+        let removal = match &input {
+            Input::RemoveModel { client, model } if expected_reply.is_none() => {
+                Some((*client, model.clone()))
+            }
+            _ => None,
+        };
         self.observe_input(&input);
 
         let had_run = self.run.is_some();
         let effects = self.machine.handle(input);
         let mut replies = Vec::new();
+        let mut removals = Vec::new();
         for effect in effects {
             if let Effect::Reply { client, result } = effect {
                 replies.push((client, result));
+            } else if let Effect::RemoveModel { client, model } = effect {
+                assert!(
+                    self.memory == Memory::Empty || self.memory_file != model,
+                    "removed while in memory"
+                );
+                removals.push((client, model));
             } else {
                 self.observe_effect(effect, listen.as_ref(), cancels);
             }
         }
 
         assert_eq!(replies, Vec::from_iter(expected_reply));
+        assert_eq!(removals, Vec::from_iter(removal));
         if let Some(listen) = listen {
             let accepted = !had_run && !self.shutting_down;
             assert_eq!(self.run.is_some(), had_run || accepted);
@@ -615,7 +658,9 @@ impl World {
 
     fn observe_effect(&mut self, effect: Effect, listen: Option<&Listen>, cancels: bool) {
         match effect {
-            Effect::Reply { .. } => unreachable!("handled by the caller"),
+            Effect::Reply { .. } | Effect::RemoveModel { .. } => {
+                unreachable!("handled by the caller")
+            }
             Effect::Send { client, event } => {
                 let current = self.run.as_ref().is_some_and(|open| open.client == client);
                 let received = self.received.get_mut(&client).expect("not a listen");
@@ -721,7 +766,8 @@ impl World {
             }
 
             Effect::LoadModel { load, model } => {
-                assert_eq!(Some(model), listen.map(|listen| listen.model.clone()));
+                assert_eq!(Some(&model), listen.map(|listen| &listen.model));
+                self.memory_file = model;
                 assert!(self.last_load.is_none_or(|last| last.0 < load.0), "reused");
                 self.last_load = Some(load);
                 match self.memory {
@@ -733,7 +779,7 @@ impl World {
             }
             Effect::UnloadModel => {
                 assert!(self.run.is_none(), "unloaded during a session");
-                assert!(matches!(self.memory, Memory::Loaded(_)));
+                assert_ne!(self.memory, Memory::Empty, "nothing to unload");
                 self.memory = Memory::Empty;
                 self.timer = None;
             }
@@ -914,6 +960,17 @@ impl World {
             Input::Stop { .. } if draining => "race: stop while draining",
             Input::Cancel { .. } if draining => "race: cancel while draining",
             Input::Shutdown if draining => "race: shutdown while draining",
+            Input::RemoveModel { model, .. }
+                if !self.shutting_down
+                    && self.memory != Memory::Empty
+                    && self.memory_file == *model =>
+            {
+                match (resting, self.memory) {
+                    (false, _) => "race: removal of the model of a session",
+                    (true, Memory::Loading(_)) => "race: removal of a model loading for nobody",
+                    (true, _) => "race: removal of an idle model",
+                }
+            }
             Input::AudioStarted { .. } if !late && draining => "race: audio starts while draining",
             Input::AudioOpenFailed { .. } if !late && draining => {
                 "race: audio does not open while draining"
@@ -1030,6 +1087,9 @@ fn generator_reaches_every_state() {
         "race: load ends after its session",
         "race: load fails after its session",
         "race: timer expires during a session",
+        "race: removal of the model of a session",
+        "race: removal of a model loading for nobody",
+        "race: removal of an idle model",
         "late: idle timer",
         "late: load",
         "late: decode",

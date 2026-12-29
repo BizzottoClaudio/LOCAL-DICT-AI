@@ -4,7 +4,7 @@
 //! A message is one line of UTF-8 JSON ending in `\n`:
 //!
 //! ```json
-//! {"v":1,"body":{"command":"status"}}
+//! {"v":2,"body":{"command":"status"}}
 //! ```
 //!
 //! `v` is the [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION) of the sender. It
@@ -206,8 +206,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, ListenRequest, ModelState, Reply,
-        Request, SessionId, SessionStatus, StatusReport, StopReason,
+        CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, ListenRequest, ModelFile, ModelInfo,
+        ModelState, PullProgress, Reply, Request, SessionId, SessionStatus, StatusReport,
+        StopReason,
     };
 
     /// The decoded results, and how the stream ended.
@@ -278,6 +279,10 @@ mod tests {
             option::of(session_id()).prop_map(|session_id| Request::Stop { session_id }),
             option::of(session_id()).prop_map(|session_id| Request::Cancel { session_id }),
             Just(Request::Status),
+            Just(Request::ListModels),
+            text().prop_map(|id| Request::PullModel { id }),
+            text().prop_map(|id| Request::RemoveModel { id }),
+            text().prop_map(|id| Request::SetDefaultModel { id }),
         ]
     }
 
@@ -287,6 +292,36 @@ mod tests {
             Just(ErrorKind::ProtocolMismatch),
             Just(ErrorKind::AudioFault),
         ]
+    }
+
+    fn model_info() -> impl Strategy<Value = ModelInfo> {
+        let file = prop_oneof![
+            Just(ModelFile::Absent),
+            any::<u64>().prop_map(|received_bytes| ModelFile::Partial { received_bytes }),
+            Just(ModelFile::Downloaded),
+        ];
+        (text(), vec(text(), 0..3), any::<u64>(), file, any::<bool>()).prop_map(
+            |(id, languages, size_bytes, file, flag)| ModelInfo {
+                name: id.clone(),
+                license: id.clone(),
+                id,
+                size_bytes,
+                languages,
+                needs_gpu: flag,
+                default: !flag,
+                file,
+            },
+        )
+    }
+
+    fn progress() -> impl Strategy<Value = PullProgress> {
+        (any::<bool>(), any::<u64>(), any::<u64>()).prop_map(|(verifying, bytes, total_bytes)| {
+            if verifying {
+                PullProgress::Verifying { bytes, total_bytes }
+            } else {
+                PullProgress::Downloading { bytes, total_bytes }
+            }
+        })
     }
 
     fn reply() -> impl Strategy<Value = Reply> {
@@ -327,6 +362,8 @@ mod tests {
         prop_oneof![
             prop_oneof![Just(ListenEvent::ModelReady), ready, segment, end].prop_map(Reply::Event),
             Just(Reply::Done),
+            vec(model_info(), 0..3).prop_map(Reply::Models),
+            progress().prop_map(Reply::Pull),
             option::of(session).prop_map(|session| Reply::Status(StatusReport {
                 session,
                 model: ModelState::Loading,
@@ -342,7 +379,7 @@ mod tests {
     fn stream() -> impl Strategy<Value = Vec<u8>> {
         let piece = prop_oneof![
             request().prop_map(|request| encode(&request)),
-            Just(b"{\"v\":2,\"body\":[]}\n".to_vec()),
+            Just(b"{\"v\":1,\"body\":[]}\n".to_vec()),
             Just(b"\n".to_vec()),
             vec(any::<u8>(), 0..20),
         ];
@@ -388,7 +425,7 @@ mod tests {
     fn wire_form_is_the_documented_one() {
         assert_eq!(
             encode(&Request::Status),
-            b"{\"v\":1,\"body\":{\"command\":\"status\"}}\n"
+            b"{\"v\":2,\"body\":{\"command\":\"status\"}}\n"
         );
     }
 
@@ -433,10 +470,10 @@ mod tests {
     #[test]
     fn other_versions_are_recognized_whatever_the_body() {
         for (line, peer) in [
-            (r#"{"v":2,"body":{"command":"status"}}"#, 2),
+            (r#"{"v":1,"body":{"command":"status"}}"#, 1),
             (
-                r#"{"v":2,"body":{"command":"unheard of","x":[1.5,null]}}"#,
-                2,
+                r#"{"v":3,"body":{"command":"unheard of","x":[1.5,null]}}"#,
+                3,
             ),
             (r#"{"v":0,"body":"text"}"#, 0),
             (r#"{"extra":{"v":1},"body":[],"v":4294967295}"#, u32::MAX),
@@ -450,13 +487,13 @@ mod tests {
         }
         // Deeper than what serde_json would parse.
         let deep = format!(
-            r#"{{"v":2,"body":{}{}}}"#,
+            r#"{{"v":3,"body":{}{}}}"#,
             "[".repeat(9999),
             "]".repeat(9999)
         );
         assert_eq!(
             decode_line(&deep),
-            Err(DecodeError::VersionMismatch { peer: 2 })
+            Err(DecodeError::VersionMismatch { peer: 3 })
         );
     }
 
@@ -470,8 +507,8 @@ mod tests {
             r#"{"v":-1,"body":{"command":"status"}}"#,
             r#"{"v":"1","body":{"command":"status"}}"#,
             r#"{"v":4294967296,"body":{"command":"status"}}"#,
-            r#"{"v":1}"#,
-            r#"{"v":1,"body":{"command":"status"}} {}"#,
+            r#"{"v":2}"#,
+            r#"{"v":2,"body":{"command":"status"}} {}"#,
         ] {
             let result = decode_line(line);
             assert!(
@@ -499,11 +536,15 @@ mod tests {
         ];
         let mut lines: Vec<Vec<u8>> = bodies
             .iter()
-            .map(|body| json!({ "v": 1, "body": body }).to_string().into_bytes())
+            .map(|body| {
+                json!({ "v": PROTOCOL_VERSION, "body": body })
+                    .to_string()
+                    .into_bytes()
+            })
             .collect();
         lines.push(json!({ "v": SECRET }).to_string().into_bytes());
         lines.push(SECRET.into());
-        lines.push(format!(r#"{{"v":1,"body":"{SECRET}"#).into_bytes());
+        lines.push(format!(r#"{{"v":2,"body":"{SECRET}"#).into_bytes());
         lines.push([SECRET.as_bytes(), b"\xff"].concat());
 
         fn check<T: DeserializeOwned + fmt::Debug>(line: &[u8]) {

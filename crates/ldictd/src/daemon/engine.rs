@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
 use ldict_core::matcher::Matched;
-use ldict_core::session::{Input, LoadId, RunId, SegmentId};
+use ldict_core::session::{ClientId, Input, LoadId, RunId, SegmentId};
 use ldict_engine::{DecodeOptions, Engine, Model, TranscribeError};
+use ldict_models::Store;
 use ldict_proto::CloseReason;
 
 use super::run::RunData;
-use super::{Message, Panicked, contain};
+use super::{Message, Panicked, contain, models};
 
 pub enum EngineCommand {
     Load {
@@ -24,11 +25,18 @@ pub enum EngineCommand {
         data: Arc<RunData>,
     },
     Unload,
+    /// On this thread, because here it comes after the loads and unloads
+    /// requested before it: nobody can be reading the file.
+    Remove {
+        client: ClientId,
+        model: &'static ldict_models::Model,
+    },
 }
 
 pub struct EngineWorker {
     engine: Box<dyn Engine>,
     options: DecodeOptions,
+    store: Store,
     inbox: Sender<Message>,
     /// `None` also after a failure, until the next load.
     loaded: Option<Loaded>,
@@ -43,10 +51,16 @@ struct Loaded {
 }
 
 impl EngineWorker {
-    pub fn new(engine: Box<dyn Engine>, options: DecodeOptions, inbox: Sender<Message>) -> Self {
+    pub fn new(
+        engine: Box<dyn Engine>,
+        options: DecodeOptions,
+        store: Store,
+        inbox: Sender<Message>,
+    ) -> Self {
         Self {
             engine,
             options,
+            store,
             inbox,
             loaded: None,
         }
@@ -55,20 +69,26 @@ impl EngineWorker {
     pub fn run(mut self, commands: &Receiver<EngineCommand>) {
         for command in commands {
             let outcome = match command {
-                EngineCommand::Load { load, model } => Some(self.load(load, model)),
+                EngineCommand::Load { load, model } => Some(Message::Input(self.load(load, model))),
                 EngineCommand::Decode {
                     run,
                     segment,
                     close_reason,
                     data,
-                } => self.decode(run, segment, close_reason, &data),
+                } => self
+                    .decode(run, segment, close_reason, &data)
+                    .map(Message::Input),
                 EngineCommand::Unload => {
                     self.unload();
                     None
                 }
+                EngineCommand::Remove { client, model } => Some(Message::Answer {
+                    client,
+                    reply: models::remove(&self.store, model),
+                }),
             };
             if let Some(outcome) = outcome {
-                let _ = self.inbox.send(Message::Input(outcome));
+                let _ = self.inbox.send(outcome);
             }
         }
         self.unload();

@@ -68,6 +68,13 @@
 //! An `AudioOpenFailed` while draining counts as `AudioClosed`. An
 //! `AudioClosed` that nobody asked for counts as `AudioFailed`.
 //!
+//! # Removal of a model
+//!
+//! The machine knows which file is in use, so it decides whether it can be
+//! deleted: not if it is the model of the session, whatever its phase. The
+//! model that a session left behind is unloaded first; if it is still loading,
+//! the load goes on for nobody and the model is dropped as soon as it is over.
+//!
 //! # Invariants
 //!
 //! For any sequence of inputs:
@@ -78,6 +85,8 @@
 //! - every run that got `OpenAudio` gets exactly one `Release`, as its last
 //!   effect;
 //! - `UnloadModel` is never requested while a session exists;
+//! - `RemoveModel` is never requested for the model of the session, nor before
+//!   `UnloadModel` for one that is in memory or being loaded;
 //! - `Decode` is never requested without a loaded model.
 
 mod run;
@@ -176,6 +185,13 @@ pub enum Input {
         client: ClientId,
         /// Only this session, or whichever is in progress.
         session_id: Option<SessionId>,
+    },
+    /// A client asks to delete the file of a model.
+    RemoveModel {
+        /// Who gets the refusal, if any.
+        client: ClientId,
+        /// The file, written as in [`Listen::model`].
+        model: PathBuf,
     },
     /// A client disconnected or stopped reading. Cancels its session, if any.
     ClientGone {
@@ -304,11 +320,12 @@ pub enum Effect {
         /// The event.
         event: ListenEvent,
     },
-    /// Answer a `stop` or a `cancel`.
+    /// Answer a `stop` or a `cancel`, or refuse the removal of a model.
     Reply {
         /// The recipient. It may be gone already.
         client: ClientId,
-        /// `Err` carries [`ErrorKind::NoSession`].
+        /// `Err` carries [`ErrorKind::NoSession`]; for a removal,
+        /// [`ErrorKind::Busy`] or [`ErrorKind::DaemonUnreachable`].
         result: Result<(), ErrorKind>,
     },
 
@@ -352,8 +369,17 @@ pub enum Effect {
         /// GGUF file.
         model: PathBuf,
     },
-    /// Drop the model in memory.
+    /// Drop the model in memory, or the one being loaded as soon as its load is
+    /// over.
     UnloadModel,
+    /// Delete the file of a model and answer the client. To be executed after
+    /// the loads and unloads requested before it, and before the later ones.
+    RemoveModel {
+        /// Who gets the answer.
+        client: ClientId,
+        /// The file.
+        model: PathBuf,
+    },
     /// Report `IdleElapsed` after this time, replacing the previous timer.
     /// Requested whenever a loaded model becomes unused.
     ArmIdleTimer {
@@ -419,6 +445,15 @@ enum RestingModel {
     },
 }
 
+impl RestingModel {
+    fn path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Unloaded => None,
+            Self::Loading { path, .. } | Self::Loaded { path, .. } => Some(path),
+        }
+    }
+}
+
 /// Numbers the idle timers.
 #[derive(Debug)]
 struct IdleTimer {
@@ -475,6 +510,8 @@ impl Machine {
                     self.finish(cancelled("the client disconnected"), fx);
                 }
             }
+
+            Input::RemoveModel { client, model } => self.remove_model(client, model, fx),
 
             Input::AudioStarted { run, device } => {
                 if let Some(run) = self.current(run) {
@@ -543,6 +580,11 @@ impl Machine {
         effects
     }
 
+    /// Whether `Shutdown` arrived: nothing new can start.
+    pub fn is_shutting_down(&self) -> bool {
+        matches!(self.state, State::ShuttingDown(_))
+    }
+
     /// The current state.
     pub fn snapshot(&self) -> Snapshot {
         let (session, model) = match &self.state {
@@ -601,6 +643,29 @@ impl Machine {
         };
         let run = Run::new(id, listen, model, self.default_max_duration);
         self.state = State::Active(Box::new(run));
+    }
+
+    fn remove_model(&mut self, client: ClientId, path: PathBuf, fx: &mut Vec<Effect>) {
+        let refusal = match &mut self.state {
+            State::Active(run) if run.model_path == path => Some(ErrorKind::Busy),
+            State::ShuttingDown(_) => Some(ErrorKind::DaemonUnreachable),
+            State::Idle(model) if model.path() == Some(&path) => {
+                *model = RestingModel::Unloaded;
+                fx.push(Effect::UnloadModel);
+                None
+            }
+            State::Active(_) | State::Idle(_) => None,
+        };
+        fx.push(match refusal {
+            Some(error_kind) => Effect::Reply {
+                client,
+                result: Err(error_kind),
+            },
+            None => Effect::RemoveModel {
+                client,
+                model: path,
+            },
+        });
     }
 
     fn model_loaded(&mut self, loaded: LoadId, fx: &mut Vec<Effect>) {

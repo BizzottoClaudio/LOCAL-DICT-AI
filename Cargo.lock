@@ -942,8 +942,10 @@ dependencies = [
  "clap",
  "ctrlc",
  "ldict-ipc",
+ "ldict-models",
  "ldict-proto",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -1016,6 +1018,7 @@ dependencies = [
  "ldict-core",
  "ldict-engine",
  "ldict-ipc",
+ "ldict-models",
  "ldict-proto",
  "log",
  "serde",

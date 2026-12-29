@@ -97,7 +97,7 @@ fn forward_request(
                 error_kind: ErrorKind::ProtocolMismatch,
                 message: error.to_string(),
             };
-            let _ = write_all(&mut *writer, &encode(&refusal), REFUSAL_TIMEOUT);
+            let _ = write_all(&mut *writer, &encode(&refusal), Some(REFUSAL_TIMEOUT));
             writer.shutdown();
         }
     }
@@ -125,7 +125,8 @@ fn read_request(reader: &mut dyn Read) -> Result<Option<Request>, DecodeError> {
 }
 
 /// Writes the replies until the control thread closes the queue, then closes
-/// the connection.
+/// the connection. A client that does not read them in time is considered gone,
+/// except during a download, which has no reason to end for that.
 pub fn write(
     client: ClientId,
     mut writer: Box<dyn ConnectionWriter>,
@@ -133,9 +134,13 @@ pub fn write(
     replies: &Receiver<Reply>,
     inbox: &Sender<Message>,
 ) {
-    let outcome = replies
-        .iter()
-        .try_for_each(|reply| write_all(&mut *writer, &encode(&reply), timeout));
+    let outcome = replies.iter().try_for_each(|reply| {
+        let timeout = match reply {
+            Reply::Pull(_) => None,
+            _ => Some(timeout),
+        };
+        write_all(&mut *writer, &encode(&reply), timeout)
+    });
     if let Err(error) = outcome {
         log::warn!("client {}: {error}", client.0);
         let _ = inbox.send(Message::ClientGone(client));
@@ -143,21 +148,21 @@ pub fn write(
     writer.shutdown();
 }
 
-/// Writes a whole message within the timeout. Limiting the single writes would
-/// not be enough: a client that reads a few bytes now and then could make a
-/// message last forever.
+/// Writes a whole message within the timeout, if any. Limiting the single
+/// writes would not be enough: a client that reads a few bytes now and then
+/// could make a message last forever.
 fn write_all(
     writer: &mut dyn ConnectionWriter,
     mut bytes: &[u8],
-    timeout: Duration,
+    timeout: Option<Duration>,
 ) -> io::Result<()> {
     let start = Instant::now();
     while !bytes.is_empty() {
-        let left = timeout.saturating_sub(start.elapsed());
-        if left.is_zero() {
+        let left = timeout.map(|timeout| timeout.saturating_sub(start.elapsed()));
+        if left.is_some_and(|left| left.is_zero()) {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        writer.set_write_timeout(Some(left))?;
+        writer.set_write_timeout(left)?;
         match writer.write(bytes) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(count) => bytes = &bytes[count..],
@@ -185,7 +190,7 @@ mod tests {
             }
         });
         let timeout = Duration::from_millis(100);
-        let error = write_all(&mut *daemon.writer, &[0; 1_000], timeout).unwrap_err();
+        let error = write_all(&mut *daemon.writer, &[0; 1_000], Some(timeout)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         daemon.writer.shutdown();
         slow.join().unwrap();

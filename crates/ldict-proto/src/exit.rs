@@ -14,11 +14,11 @@ pub enum ExitCode {
     Usage = 2,
     /// Daemon unreachable or protocol mismatch. Nothing started; retry is safe.
     Unavailable = 3,
-    /// Another session is in progress.
+    /// Another session is in progress, or the model is in use.
     Busy = 4,
     /// Microphone denied, not yet authorized or missing.
     Microphone = 5,
-    /// Model not downloaded or not loadable.
+    /// Model not downloaded or not loadable, or download failed.
     Model = 6,
     /// Truncated at the maximum duration.
     Truncated = 7,

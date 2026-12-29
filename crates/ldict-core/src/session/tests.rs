@@ -1047,3 +1047,96 @@ fn idle_zero_disables_unload() {
         assert_eq!(model_state(&machine), ModelState::Loaded);
     }
 }
+
+// Removal of a model.
+
+fn remove(model: &str) -> Input {
+    Input::RemoveModel {
+        client: OTHER,
+        model: model.into(),
+    }
+}
+
+fn removed(model: &str) -> Effect {
+    Effect::RemoveModel {
+        client: OTHER,
+        model: model.into(),
+    }
+}
+
+#[test]
+fn model_in_memory_is_unloaded_before_its_file_is_removed() {
+    let mut machine = dictated(listen(), &["ciao"]);
+    machine.handle(cancel(None));
+    assert_eq!(
+        machine.handle(remove(MODEL)),
+        [Effect::UnloadModel, removed(MODEL)]
+    );
+    assert_eq!(model_state(&machine), ModelState::Unloaded);
+    // The timer armed at the end of the session has nothing left to do.
+    assert_eq!(machine.handle(Input::IdleElapsed { idle: IdleId(0) }), []);
+}
+
+#[test]
+fn model_loading_for_nobody_is_unloaded_before_its_file_is_removed() {
+    let mut machine = machine();
+    machine.handle(Input::Listen(listen()));
+    machine.handle(cancel(None));
+    assert_eq!(model_state(&machine), ModelState::Loading);
+    assert_eq!(
+        machine.handle(remove(MODEL)),
+        [Effect::UnloadModel, removed(MODEL)]
+    );
+    assert_eq!(machine.handle(loaded()), []);
+    assert_eq!(model_state(&machine), ModelState::Unloaded);
+
+    // The next session does not count on that load.
+    let effects = machine.handle(Input::Listen(listen()));
+    let load = Effect::LoadModel {
+        load: LoadId(1),
+        model: MODEL.into(),
+    };
+    assert!(effects.contains(&load), "{effects:?}");
+}
+
+#[test]
+fn model_of_a_session_is_not_removed_in_any_phase() {
+    let mut loading = machine();
+    loading.handle(Input::Listen(listen()));
+    let mut draining = listening(listen());
+    draining.handle(stop(None));
+    for mut machine in [loading, listening(listen()), draining] {
+        assert_eq!(
+            machine.handle(remove(MODEL)),
+            [replied(Err(ErrorKind::Busy))]
+        );
+        assert_eq!(
+            machine.handle(remove("/models/b.gguf")),
+            [removed("/models/b.gguf")]
+        );
+        assert!(machine.snapshot().session.is_some());
+    }
+}
+
+#[test]
+fn unused_model_is_removed_without_touching_the_one_in_memory() {
+    let mut machine = dictated(listen(), &[]);
+    machine.handle(cancel(None));
+    assert_eq!(
+        machine.handle(remove("/models/b.gguf")),
+        [removed("/models/b.gguf")]
+    );
+    assert_eq!(model_state(&machine), ModelState::Loaded);
+}
+
+#[test]
+fn nothing_is_removed_after_the_shutdown() {
+    let mut machine = machine();
+    assert!(!machine.is_shutting_down());
+    machine.handle(Input::Shutdown);
+    assert!(machine.is_shutting_down());
+    assert_eq!(
+        machine.handle(remove(MODEL)),
+        [replied(Err(ErrorKind::DaemonUnreachable))]
+    );
+}

@@ -1,4 +1,4 @@
-//! What cancels a `listen` from the outside: Ctrl+C, and a stdout that nobody
+//! What cancels a `listen` or a `models pull` from the outside: Ctrl+C, and a stdout that nobody
 //! will read any more.
 
 use std::error::Error;
@@ -15,7 +15,7 @@ use ldict_proto::ExitCode;
 /// for example on a stdout that nobody reads.
 const GRACE: Duration = Duration::from_millis(500);
 
-/// A request to end, from outside the session.
+/// A request to end, from outside.
 #[derive(Default)]
 pub struct Cancellation {
     cancelled: AtomicBool,

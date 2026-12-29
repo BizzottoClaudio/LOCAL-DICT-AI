@@ -35,8 +35,33 @@ pub enum Command {
     /// Show the session in progress and the state of the model.
     Status {
         #[arg(long, value_enum, default_value_t)]
-        format: StatusFormat,
+        format: ReportFormat,
     },
+    /// List, download and remove the models.
+    #[command(subcommand)]
+    Models(ModelsCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelsCommand {
+    /// Show the known models and which of them are downloaded.
+    List {
+        #[arg(long, value_enum, default_value_t)]
+        format: ReportFormat,
+    },
+    /// Download a model, resuming an earlier attempt. A model that is already
+    /// there is verified.
+    Pull {
+        id: String,
+        /// `text` shows the progress on stderr; `json` prints it to stdout, one
+        /// object per line.
+        #[arg(long, value_enum, default_value_t)]
+        format: ReportFormat,
+    },
+    /// Delete a model from the disk, and from memory if it is loaded.
+    Rm { id: String },
+    /// Use a model, already downloaded, whenever `listen` has no `--model`.
+    Default { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -48,8 +73,9 @@ pub struct ListenArguments {
     /// Id of the session, for `stop` and `cancel`. Generated if missing.
     #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
     session_id: Option<String>,
-    /// GGUF file of the model, instead of the configured one.
-    #[arg(long, value_name = "PATH", value_parser = absolute)]
+    /// Model to use instead of the default one: an id from `models list`, or a
+    /// GGUF file.
+    #[arg(long, value_name = "ID|PATH", value_parser = model)]
     model: Option<String>,
     /// Maximum duration of the session.
     #[arg(long, value_name = "SECONDS", value_parser = milliseconds)]
@@ -74,7 +100,7 @@ pub enum ListenFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum StatusFormat {
+pub enum ReportFormat {
     #[default]
     Text,
     Json,
@@ -101,9 +127,13 @@ fn random_id() -> String {
     format!("{random:016x}")
 }
 
-/// The daemon has another current directory.
-fn absolute(path: &str) -> Result<String, String> {
-    let path = path::absolute(path).map_err(|error| error.to_string())?;
+/// An id stays as it is. Anything else is a path, made absolute because the
+/// daemon has another current directory.
+fn model(model: &str) -> Result<String, String> {
+    if ldict_models::find(model).is_some() {
+        return Ok(model.into());
+    }
+    let path = path::absolute(model).map_err(|error| error.to_string())?;
     path.into_os_string()
         .into_string()
         .map_err(|path| format!("not valid Unicode: {}", path.display()))
@@ -163,6 +193,17 @@ mod tests {
     fn generated_session_ids_differ() {
         let id = || listen(&[]).unwrap().session_id;
         assert_ne!(id(), id());
+    }
+
+    #[test]
+    fn model_id_reaches_the_request_unchanged() {
+        for model in ldict_models::CATALOG {
+            let request = listen(&["--model", model.id]).unwrap();
+            assert_eq!(request.model.as_deref(), Some(model.id));
+        }
+        // Whatever is not exactly an id is a path.
+        let request = listen(&["--model", "./whisper-small"]).unwrap();
+        assert!(path::Path::new(&request.model.unwrap()).is_absolute());
     }
 
     #[test]

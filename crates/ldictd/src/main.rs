@@ -24,6 +24,7 @@ use std::time::Duration;
 use ldict_engine::{DecodeOptions, Engine, LoadError, SystemClock, Vad};
 use ldict_ipc::paths::Paths;
 use ldict_ipc::{NativeTransport, Transport};
+use ldict_models::Store;
 
 use config::Config;
 use daemon::{Backends, Daemon, Settings};
@@ -59,11 +60,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     permission::warn_if_borrowed();
     let config = Config::load(&paths.config)?;
 
+    let models = Store::new(paths.data.join("models"));
+
     let mut arguments = std::env::args_os().skip(1);
     #[cfg(feature = "scripted")]
-    let (backends, write_timeout, console) = scripted::load(&mut arguments, || backends(&paths))?;
+    let (backends, write_timeout, console) =
+        scripted::load(&mut arguments, models, |models| backends(&paths, models))?;
     #[cfg(not(feature = "scripted"))]
-    let (backends, write_timeout) = (backends(&paths)?, WRITE_TIMEOUT);
+    let (backends, write_timeout) = (backends(&paths, models)?, WRITE_TIMEOUT);
     if let Some(argument) = arguments.next() {
         return Err(format!("unexpected argument: {}", argument.display()).into());
     }
@@ -101,7 +105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 /// The real ones, as far as this build has them.
-fn backends(paths: &Paths) -> Result<Backends, LoadError> {
+fn backends(paths: &Paths, models: Store) -> Result<Backends, LoadError> {
     let clock = Arc::new(SystemClock::new());
     #[cfg(feature = "microphone")]
     let source = ldict_engine::microphone::Microphone::new(clock.clone());
@@ -113,6 +117,7 @@ fn backends(paths: &Paths) -> Result<Backends, LoadError> {
         vad,
         engine,
         clock,
+        models,
     })
 }
 

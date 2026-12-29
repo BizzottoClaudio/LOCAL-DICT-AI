@@ -11,7 +11,8 @@ use ldict_engine::scripted::{
     ScriptedVad, SourceProbe, SourceStep,
 };
 use ldict_engine::{
-    AudioSink, CancelToken, Capture, LoadError, Model, OpenError, TranscribeError, VadError,
+    AudioSink, CancelToken, Capture, LoadError, Model as LoadedModel, OpenError, TranscribeError,
+    VadError,
 };
 use ldict_ipc::memory::MemoryTransport;
 use ldict_ipc::{Connection, Transport};
@@ -60,7 +61,23 @@ impl Running {
         engine: Box<dyn Engine>,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
-        Self::start_on(|listener| listener, source, vad, engine, adjust)
+        let models = Store::new("no-models");
+        Self::start_on(|listener| listener, source, vad, engine, models, adjust)
+    }
+
+    /// With a microphone that hears nothing.
+    fn with_models(directory: &Path, catalog: &[Model], engine: Box<dyn Engine>) -> Self {
+        Self::start_on(
+            |listener| listener,
+            Box::new(ScriptedSource::new([audio(1)])),
+            Box::new(ScriptedVad::new(FRAME, &[])),
+            engine,
+            Store::new(directory).with_catalog(catalog.to_vec().leak()),
+            |settings| {
+                settings.model = Some(catalog[0].id.into());
+                settings.write_timeout = Duration::from_millis(50);
+            },
+        )
     }
 
     fn start_on(
@@ -68,6 +85,7 @@ impl Running {
         source: Box<dyn AudioSource>,
         vad: Box<dyn Vad>,
         engine: Box<dyn Engine>,
+        models: Store,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
         let clock = Arc::new(ManualClock::new());
@@ -85,6 +103,7 @@ impl Running {
             vad,
             engine,
             clock: clock.clone(),
+            models,
         };
         let transport = MemoryTransport::with_capacity(512);
         let listener = listener(transport.bind().unwrap());
@@ -417,10 +436,10 @@ struct Fragile {
     fragile: bool,
 }
 
-struct FragileModel(Box<dyn Model>);
+struct FragileModel(Box<dyn LoadedModel>);
 
 impl Engine for Fragile {
-    fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
+    fn load(&mut self, path: &Path) -> Result<Box<dyn LoadedModel>, LoadError> {
         let model = self.inner.load(path)?;
         if std::mem::take(&mut self.fragile) {
             return Ok(Box::new(FragileModel(model)));
@@ -429,7 +448,7 @@ impl Engine for Fragile {
     }
 }
 
-impl Model for FragileModel {
+impl LoadedModel for FragileModel {
     fn transcribe(
         &mut self,
         samples: &[f32],
@@ -700,6 +719,7 @@ fn with_a_session(
         Box::new(ScriptedSource::new([audio(20)])),
         Box::new(ScriptedVad::new(FRAME, &[(1.0, 10)])),
         Box::new(ScriptedEngine::new([DecodeStep::text("prima parte")])),
+        Store::new("no-models"),
         |_| (),
     );
     let mut client = daemon.listen();
@@ -766,4 +786,133 @@ fn clients_in_the_queue_at_the_shutdown_get_an_answer() {
     let transport = daemon.transport.clone();
     daemon.stop();
     assert!(transport.connect(Duration::ZERO).is_err());
+}
+
+/// A model whose file is made of zeros.
+fn zeros(size: u64, sha256: &'static str) -> Model {
+    Model {
+        size,
+        sha256,
+        ..ldict_models::CATALOG[0].clone()
+    }
+}
+
+/// The outcome of a command on the models.
+fn outcome(client: Client) -> Result<(), ErrorKind> {
+    let (last, received) = mpsc::channel();
+    thread::spawn(move || last.send(client.last()));
+    match received.recv_timeout(DEADLINE).expect("an answer in time") {
+        Some(Reply::Done) => Ok(()),
+        Some(Reply::Error { error_kind, .. }) => Err(error_kind),
+        other => panic!("not an outcome: {other:?}"),
+    }
+}
+
+/// Reports whether the file is still there when a model is unloaded.
+struct Watching(Sender<bool>);
+
+struct WatchedModel {
+    file: PathBuf,
+    unloaded: Sender<bool>,
+}
+
+impl Engine for Watching {
+    fn load(&mut self, path: &Path) -> Result<Box<dyn LoadedModel>, LoadError> {
+        Ok(Box::new(WatchedModel {
+            file: path.into(),
+            unloaded: self.0.clone(),
+        }))
+    }
+}
+
+impl LoadedModel for WatchedModel {
+    fn transcribe(
+        &mut self,
+        _samples: &[f32],
+        _options: &DecodeOptions,
+        _cancel: &CancelToken,
+    ) -> Result<String, TranscribeError> {
+        Ok(String::new())
+    }
+}
+
+impl Drop for WatchedModel {
+    fn drop(&mut self) {
+        let _ = self.unloaded.send(self.file.exists());
+    }
+}
+
+#[test]
+fn file_of_a_loaded_model_is_deleted_only_after_the_unload() {
+    let directory = tempfile::tempdir().unwrap();
+    let model = zeros(3, "");
+    let file = directory.path().join(model.file);
+    std::fs::write(&file, [0; 3]).unwrap();
+    let (unloaded, was_there) = mpsc::channel();
+    let catalog = [model];
+    let daemon = Running::with_models(directory.path(), &catalog, Box::new(Watching(unloaded)));
+    let mut session = daemon.listen();
+    session.find(|reply| *reply == Reply::Event(ListenEvent::ModelReady));
+    daemon.cancel();
+
+    let id = catalog[0].id.to_owned();
+    let removal = daemon.request(&Request::RemoveModel { id });
+    assert_eq!(outcome(removal), Ok(()));
+    assert!(!file.exists());
+    assert_eq!(was_there.try_recv(), Ok(true));
+    daemon.stop();
+}
+
+#[test]
+fn client_that_does_not_read_does_not_hold_its_download() {
+    const SIZE: u64 = 20_000_000;
+    let directory = tempfile::tempdir().unwrap();
+    let sha256 = "9e21c61969cd3e077a1b2b58ddb583b175e13c6479d2d83912eaddc23c0cdd52";
+    let model = zeros(SIZE, sha256);
+    let file = directory.path().join(model.file);
+    // Received, but not verified yet: this needs no network.
+    let part = std::fs::File::create(file.with_extension("gguf.part")).unwrap();
+    part.set_len(SIZE).unwrap();
+    drop(part);
+
+    let catalog = [model];
+    let engine = Box::new(ScriptedEngine::new([]));
+    let daemon = Running::with_models(directory.path(), &catalog, engine);
+    let id = catalog[0].id.to_owned();
+    let mute = daemon.request(&Request::PullModel { id });
+    // The connection has room for a few steps only.
+    eventually(|| file.exists());
+    // Far beyond the time that a client has to read anything else.
+    thread::sleep(Duration::from_millis(300));
+    let steps: Vec<Reply> = mute.collect();
+    assert!(steps.len() > 20, "{steps:?}");
+    assert_eq!(steps.last(), Some(&Reply::Done));
+    daemon.stop();
+}
+
+#[test]
+fn commands_on_the_models_are_answered_during_the_shutdown() {
+    let directory = tempfile::tempdir().unwrap();
+    let model = zeros(3, "");
+    std::fs::write(directory.path().join(model.file), [0; 3]).unwrap();
+    let engine = ScriptedEngine::new([]).with_loads([LoadStep::succeed().after(&Gate::new())]);
+    let catalog = [model];
+    let id = || catalog[0].id.to_owned();
+    let daemon = Running::with_models(directory.path(), &catalog, Box::new(engine));
+    // A load that never ends holds the removal.
+    let session = daemon.listen();
+    daemon.status();
+    daemon.cancel();
+    drop(session);
+    let removal = daemon.request(&Request::RemoveModel { id: id() });
+    eventually(|| daemon.status().model == ModelState::Unloaded);
+
+    let mut late = daemon.send(b"");
+    // Accepted after the other: now both are.
+    daemon.status();
+    daemon.shutdown.shut_down();
+    late.send(&encode(&Request::PullModel { id: id() }));
+    assert_eq!(outcome(late), Err(ErrorKind::DaemonUnreachable));
+    assert_eq!(outcome(removal), Err(ErrorKind::Internal));
+    daemon.stop();
 }

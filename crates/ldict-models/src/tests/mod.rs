@@ -207,6 +207,38 @@ fn list_and_remove() {
     assert!(!store.remove(model).unwrap());
 }
 
+#[test]
+fn model_is_recognized_from_its_file_however_it_is_written() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir_all(directory.path().join("models")).unwrap();
+    let store = Store::new(directory.path().join("models"));
+    let model = &CATALOG[1];
+    let path = store.path(model);
+    assert_eq!(store.model_at(&path), Some(model));
+
+    let detour = directory.path().join("models/../models").join(model.file);
+    let elsewhere = directory.path().join(model.file);
+    for file in [&path, &elsewhere] {
+        fs::write(file, "").unwrap();
+    }
+    assert_eq!(store.model_at(&detour), Some(model));
+    assert_eq!(store.model_at(&elsewhere), None);
+    assert_eq!(store.model_at(&path.with_file_name("other.gguf")), None);
+    if cfg!(windows) {
+        let shouted = path.with_file_name(model.file.to_uppercase());
+        assert_eq!(store.model_at(&shouted), Some(model));
+    }
+}
+
+#[test]
+fn catalog_can_be_replaced() {
+    let catalog: &[Model] = vec![model()].leak();
+    let store = Store::new("models").with_catalog(catalog);
+    assert_eq!(store.find("tiny"), Some(&catalog[0]));
+    assert_eq!(store.find(CATALOG[0].id), None);
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
 /// Every point of interruption, then a resume with and without `Range`.
 #[test]
 fn connection_closed_at_any_byte_is_resumed() {

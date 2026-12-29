@@ -6,6 +6,7 @@
 mod arguments;
 mod link;
 mod listen;
+mod models;
 mod watch;
 
 use std::fmt::Display;
@@ -13,8 +14,9 @@ use std::io::{self, Write};
 
 use clap::Parser;
 use ldict_proto::{ErrorKind, ExitCode, ModelState, Reply, Request, SessionId, StatusReport};
+use serde::Serialize;
 
-use arguments::{Arguments, Command, StatusFormat};
+use arguments::{Arguments, Command, ReportFormat};
 use link::Failure;
 
 fn main() -> std::process::ExitCode {
@@ -28,6 +30,7 @@ fn main() -> std::process::ExitCode {
             session_id: session.map(SessionId),
         }),
         Command::Status { format } => status(format),
+        Command::Models(command) => models::run(command),
     };
     code.into()
 }
@@ -62,15 +65,23 @@ fn command(request: &Request) -> ExitCode {
     }
 }
 
-fn status(format: StatusFormat) -> ExitCode {
-    let report = match ask(&Request::Status) {
-        Ok(Reply::Status(report)) => report,
-        Ok(_) => return fail(&Failure::unexpected_reply()),
-        Err(failure) => return fail(&failure),
-    };
+fn status(format: ReportFormat) -> ExitCode {
+    match ask(&Request::Status) {
+        Ok(Reply::Status(report)) => print_report(&report, format, describe),
+        Ok(_) => fail(&Failure::unexpected_reply()),
+        Err(failure) => fail(&failure),
+    }
+}
+
+/// Prints the answer to a query, `described` for a person or in JSON.
+fn print_report<T: Serialize>(
+    report: &T,
+    format: ReportFormat,
+    described: impl FnOnce(&T) -> String,
+) -> ExitCode {
     let text = match format {
-        StatusFormat::Text => describe(&report),
-        StatusFormat::Json => serde_json::to_string(&report).expect("a report has a JSON form"),
+        ReportFormat::Text => described(report),
+        ReportFormat::Json => serde_json::to_string(report).expect("a report has a JSON form"),
     };
     match print(&text) {
         Ok(()) => ExitCode::Success,

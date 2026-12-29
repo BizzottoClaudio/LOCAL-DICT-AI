@@ -18,7 +18,7 @@ pub(super) struct Run {
     pub(super) client: ClientId,
     pub(super) info: ActiveSession,
     pub(super) model: RunModel,
-    model_path: PathBuf,
+    pub(super) model_path: PathBuf,
     max_duration: Duration,
     no_speech_timeout: Option<Duration>,
     pub(super) phase: Phase,
