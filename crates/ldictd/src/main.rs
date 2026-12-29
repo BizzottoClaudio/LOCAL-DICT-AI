@@ -26,7 +26,7 @@ use ldict_ipc::{NativeTransport, Transport};
 use config::Config;
 use daemon::{Backends, Daemon, Settings};
 
-/// How long a client can go without reading before its session is cancelled.
+/// How long a client can take to read a message before its session is cancelled.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {

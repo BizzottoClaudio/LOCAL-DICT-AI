@@ -1,9 +1,10 @@
 //! The threads that talk to the clients.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use ldict_core::session::ClientId;
 use ldict_ipc::{Connection, ConnectionWriter, Listener};
@@ -11,6 +12,9 @@ use ldict_proto::codec::{DecodeError, Decoder, encode};
 use ldict_proto::{ErrorKind, Reply, Request};
 
 use super::Message;
+
+/// How long a client that sent something unreadable has to read about it.
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Accepts connections until the listener fails or, if it is `stopping`,
 /// returns for any reason.
@@ -62,7 +66,7 @@ fn read(client: ClientId, connection: Connection, inbox: &Sender<Message>) {
                 error_kind: ErrorKind::ProtocolMismatch,
                 message: error.to_string(),
             };
-            let _ = writer.write_all(&encode(&refusal));
+            let _ = write_all(&mut *writer, &encode(&refusal), REFUSAL_TIMEOUT);
             writer.shutdown();
             return;
         }
@@ -92,15 +96,65 @@ fn read_request(reader: &mut dyn Read) -> Result<Option<Request>, DecodeError> {
 pub fn write(
     client: ClientId,
     mut writer: Box<dyn ConnectionWriter>,
+    timeout: Duration,
     replies: &Receiver<Reply>,
     inbox: &Sender<Message>,
 ) {
     let outcome = replies
         .iter()
-        .try_for_each(|reply| writer.write_all(&encode(&reply)));
+        .try_for_each(|reply| write_all(&mut *writer, &encode(&reply), timeout));
     if let Err(error) = outcome {
         log::warn!("client {}: {error}", client.0);
         let _ = inbox.send(Message::ClientGone(client));
     }
     writer.shutdown();
+}
+
+/// Writes a whole message within the timeout. Limiting the single writes would
+/// not be enough: a client that reads a few bytes now and then could make a
+/// message last forever.
+fn write_all(
+    writer: &mut dyn ConnectionWriter,
+    mut bytes: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    let start = Instant::now();
+    while !bytes.is_empty() {
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        writer.set_write_timeout(Some(left))?;
+        match writer.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => bytes = &bytes[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ldict_ipc::memory::connection_pair;
+
+    use super::*;
+
+    #[test]
+    fn timeout_covers_the_whole_message() {
+        let (mut client, mut daemon) = connection_pair(1);
+        // Every single write finds room soon enough.
+        let slow = thread::spawn(move || {
+            let mut byte = [0];
+            while client.reader.read(&mut byte).unwrap() == 1 {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let timeout = Duration::from_millis(100);
+        let error = write_all(&mut *daemon.writer, &[0; 1_000], timeout).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        daemon.writer.shutdown();
+        slow.join().unwrap();
+    }
 }

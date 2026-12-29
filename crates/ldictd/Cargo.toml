@@ -26,3 +26,11 @@ serde.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 toml.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "blackbox"
+required-features = ["scripted"]

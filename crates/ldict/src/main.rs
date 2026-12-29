@@ -1,5 +1,128 @@
 //! `ldict`, the command line client: the public interface of the service.
+//!
+//! What it prints to stdout and its exit codes are a contract, defined in
+//! [`ldict_proto`]. Everything else goes to stderr.
+
+mod arguments;
+mod link;
+mod listen;
+mod watch;
+
+use std::fmt::Display;
+use std::io::{self, Write};
+
+use clap::Parser;
+use ldict_proto::{ErrorKind, ExitCode, ModelState, Reply, Request, SessionId, StatusReport};
+
+use arguments::{Arguments, Command, StatusFormat};
+use link::Failure;
 
 fn main() -> std::process::ExitCode {
-    todo!("command line client")
+    // On a usage error, prints it and exits with `ExitCode::Usage`.
+    let code = match Arguments::parse().command {
+        Command::Listen(arguments) => listen::run(arguments),
+        Command::Stop { session } => command(&Request::Stop {
+            session_id: session.map(SessionId),
+        }),
+        Command::Cancel { session } => command(&Request::Cancel {
+            session_id: session.map(SessionId),
+        }),
+        Command::Status { format } => status(format),
+    };
+    code.into()
+}
+
+/// Writes a message for a person to stderr.
+fn diagnose(message: impl Display) {
+    // `eprintln` panics if nobody can read it.
+    let _ = writeln!(io::stderr(), "ldict: {message}");
+}
+
+/// Writes to stdout at once. The bytes are UTF-8 whatever the code page.
+fn print(line: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()
+}
+
+/// The exit code of a command whose stdout cannot be written. That nobody is
+/// interested any longer is not worth a message.
+fn output_failed(error: &io::Error) -> ExitCode {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        return ExitCode::Cancelled;
+    }
+    diagnose(format_args!("cannot write to stdout: {error}"));
+    ExitCode::Internal
+}
+
+fn command(request: &Request) -> ExitCode {
+    match ask(request) {
+        Ok(_) => ExitCode::Success,
+        Err(failure) => fail(&failure),
+    }
+}
+
+fn status(format: StatusFormat) -> ExitCode {
+    let report = match ask(&Request::Status) {
+        Ok(Reply::Status(report)) => report,
+        Ok(_) => return fail(&Failure::unexpected_reply()),
+        Err(failure) => return fail(&failure),
+    };
+    let text = match format {
+        StatusFormat::Text => describe(&report),
+        StatusFormat::Json => serde_json::to_string(&report).expect("a report has a JSON form"),
+    };
+    match print(&text) {
+        Ok(()) => ExitCode::Success,
+        Err(error) => output_failed(&error),
+    }
+}
+
+/// Sends a request that has a single reply.
+fn ask(request: &Request) -> Result<Reply, Failure> {
+    let (mut replies, _writer) = link::send(request)?;
+    match replies.next()? {
+        Reply::Error {
+            error_kind,
+            message,
+        } => Err(Failure {
+            error_kind,
+            message,
+        }),
+        reply => Ok(reply),
+    }
+}
+
+fn fail(failure: &Failure) -> ExitCode {
+    diagnose(&failure.message);
+    failure.error_kind.exit_code()
+}
+
+fn describe(report: &StatusReport) -> String {
+    let session = report.session.as_ref().map_or_else(
+        || "none".to_owned(),
+        |session| {
+            format!(
+                "{}, process {}, {} s",
+                session.id,
+                session.client_pid,
+                session.age_ms / 1000
+            )
+        },
+    );
+    let model = match report.model {
+        ModelState::Unloaded => "not loaded",
+        ModelState::Loading => "loading",
+        ModelState::Loaded => "loaded",
+    };
+    format!("session: {session}\nmodel: {model}")
+}
+
+impl Failure {
+    fn unexpected_reply() -> Self {
+        Self {
+            error_kind: ErrorKind::Internal,
+            message: "unexpected reply from the daemon".into(),
+        }
+    }
 }

@@ -71,7 +71,8 @@ pub struct Settings {
     pub model: Option<PathBuf>,
     /// Named in the errors that the user can solve by editing it.
     pub config_file: PathBuf,
-    /// A client that does not read for this long is considered gone.
+    /// A client that takes longer than this to read a message is considered
+    /// gone.
     pub write_timeout: Duration,
 }
 
@@ -280,13 +281,13 @@ impl Control {
     fn start_writer(
         &self,
         client: ClientId,
-        mut writer: Box<dyn ConnectionWriter>,
+        writer: Box<dyn ConnectionWriter>,
     ) -> io::Result<Sender<Reply>> {
-        writer.set_write_timeout(Some(self.settings.write_timeout))?;
+        let timeout = self.settings.write_timeout;
         let (replies, queue) = mpsc::channel();
         let inbox = self.inbox.clone();
         spawn("client", &self.busy, move || {
-            clients::write(client, writer, &queue, &inbox);
+            clients::write(client, writer, timeout, &queue, &inbox);
         })?;
         Ok(replies)
     }
