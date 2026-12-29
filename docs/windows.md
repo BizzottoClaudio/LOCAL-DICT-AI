@@ -15,35 +15,85 @@ Windows x64 con una GPU che ha un driver Vulkan. Il daemon è un normale process
 
 In PowerShell, dalla radice del repo:
 
-1. **Compilare** (circa 5 minuti la prima volta). Le due variabili valgono solo per questa finestra; la seconda serve se `cmake` non è nel `PATH`.
+1. **Compilare e installare** (5-10 minuti la prima volta). Lo script mette i programmi in `%LOCALAPPDATA%\Programs\ldict`, fuori dal repo, e avvia il daemon. Non apre finestre.
 
    ```powershell
-   $env:VULKAN_SDK = "C:\VulkanSDK\1.4.350.0"
-   $env:PATH += ";${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
-   cargo build --release --locked --features ldictd/vulkan,ldictd/microphone
+   powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1 install
+   $ldict = "$env:LOCALAPPDATA\Programs\ldict\ldict.exe"
+   & $ldict status
    ```
 
-2. **Installare il servizio.** Avvia il daemon, ora e a ogni login. Non apre finestre. Il passo è facoltativo: `listen`, `devices list` e `models` avviano comunque il daemon se non è in esecuzione, salvo `--no-start`.
+   `$ldict` vale per questa finestra; altrove si scrive il percorso per intero.
+
+2. **Avviare il daemon a ogni login.** Il passo è facoltativo: `listen`, `devices list` e `models` avviano comunque il daemon se non è in esecuzione, salvo `--no-start`.
 
    ```powershell
-   target\release\ldict.exe service install
-   target\release\ldict.exe status
+   & $ldict service install
    ```
 
 3. **Scaricare il modello** (740 MB) e renderlo quello predefinito. Se il download si interrompe, lo stesso comando lo riprende. Gli altri modelli sono in `ldict models list`.
 
    ```powershell
-   target\release\ldict.exe models pull parakeet-tdt-0.6b-v3
-   target\release\ldict.exe models default parakeet-tdt-0.6b-v3
+   & $ldict models pull parakeet-tdt-0.6b-v3
+   & $ldict models default parakeet-tdt-0.6b-v3
    ```
 
 4. **Dettare**, chiudendo con la keyword e una pausa.
 
    ```powershell
-   target\release\ldict.exe listen --stop-keyword "fine dettatura"
+   & $ldict listen --stop-keyword "fine dettatura"
    ```
 
    Il testo esce su stdout. Il microfono è quello di ingresso predefinito del sistema, salvo [sceglierne un altro](#scelta-del-microfono). La primissima dettatura con ogni modello, e la prima dopo un aggiornamento del driver, può far aspettare il testo 10-20 secondi: il driver compila gli shader.
+
+Per usarlo da un'applicazione: [integrazione.md](integrazione.md).
+
+## Aggiornare e togliere
+
+`powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1`, seguito da:
+
+| Comando | Effetto |
+|---|---|
+| `install`, `update` | Compila, ferma il daemon, sostituisce i programmi e lo riavvia. Si possono ripetere, anche con il daemon in esecuzione: una dettatura in corso finisce con il testo dettato fino a quel punto. `update` pretende che i programmi ci siano già |
+| `rollback` | Se la nuova copia non risponde lo script lo dice, e quella di prima resta accanto con il suffisso `.old`: questo comando la rimette al suo posto. Quando la nuova risponde, `.old` sparisce |
+| `uninstall` | Ferma il daemon, toglie l'avvio al login, se è quello di questa copia, e i programmi. Configurazione, modelli e log restano |
+| `build` | Compila soltanto, e mette i due programmi, con versione e commit in `version.txt`, in uno zip sotto `target\windows` |
+
+L'avvio al login lo registra solo `ldict service install`: un aggiornamento non lo cambia.
+
+### Passare da `target\release` alla cartella stabile
+
+Per chi usa ancora i programmi compilati nel repo, con il daemon in esecuzione da lì. Configurazione e modelli restano dove sono. Dalla radice del repo:
+
+1. Aggiornare i sorgenti con `git pull`, chiudere le applicazioni che usano `ldict` e fermare il daemon, che altrimenti impedisce di ricompilare:
+
+   ```powershell
+   target\release\ldict.exe service stop
+   ```
+
+2. Copiare i programmi attuali nella cartella nuova, prima che la build li sostituisca: se la nuova versione non risponde, `rollback` torna a questi.
+
+   ```powershell
+   $new = "$env:LOCALAPPDATA\Programs\ldict"
+   New-Item -ItemType Directory -Force $new
+   Copy-Item target\release\ldict.exe, target\release\ldictd.exe $new
+   ```
+
+3. Installare e provare una dettatura:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1 install
+   & "$new\ldict.exe" listen --stop-keyword "fine dettatura"
+   ```
+
+4. Spostare l'avvio al login, se era attivo, e controllarlo: il percorso deve essere quello nuovo.
+
+   ```powershell
+   & "$new\ldict.exe" service install
+   (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).ldict
+   ```
+
+5. Indicare il nuovo percorso di `ldict.exe` alle applicazioni che lo usano. Da qui in poi `target` si può cancellare.
 
 ## Servizio
 
@@ -56,7 +106,6 @@ In PowerShell, dalla radice del repo:
 - Non è un servizio di Windows, che non vedrebbe il microfono, ma il valore `ldict` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Se il daemon viene disattivato in Gestione attività, App di avvio, `install` non lo riattiva: va riattivato lì.
 - `stop` chiude una sessione in corso restituendo il testo dettato fino a quel punto. Se il daemon non reagisce entro 5 secondi viene terminato.
 - Dopo aver spostato i programmi: `service install` dalla nuova posizione, poi `service restart`.
-- Per aggiornarli: `service stop`, sostituire i file o ricompilare, `service start`.
 
 ### Prova dell'avvio al login
 
@@ -93,13 +142,13 @@ Oltre alla keyword e a `ldict stop`:
 | `--cancel-on-stdin-eof` | Annulla, exit 130, quando si chiude lo stdin |
 
 - Con `--format jsonl` il motivo è `stop_reason` nell'evento `end`: `silence`, `no_speech`, `timeout`.
-- `--cancel-on-stdin-eof` serve alle applicazioni che avviano `ldict`: gli danno una pipe come stdin e la tengono aperta, così se cadono il microfono si chiude. La pipe non deve essere ereditata da altri processi, che la terrebbero aperta. Con lo stdin vuoto (`NUL`) l'annullamento è immediato; in una console lo provoca Ctrl+Z seguito da Invio.
+- `--cancel-on-stdin-eof` serve alle applicazioni che avviano `ldict`: gli danno una pipe come stdin e la tengono aperta, così se cadono il microfono si chiude. [Come si fa](integrazione.md#se-lapplicazione-cade). Con lo stdin vuoto (`NUL`) l'annullamento è immediato; in una console lo provoca Ctrl+Z seguito da Invio.
 
 ## Scelta del microfono
 
 ```powershell
-target\release\ldict.exe devices list                      # nome e id; * è il predefinito di sistema
-target\release\ldict.exe listen --device "Microfono (USB Audio)" --stop-keyword "fine dettatura"
+& $ldict devices list                      # nome e id; * è il predefinito di sistema
+& $ldict listen --device "Microfono (USB Audio)" --stop-keyword "fine dettatura"
 ```
 
 - Il nome va scritto per intero, le maiuscole non contano. Se due microfoni hanno lo stesso nome serve l'id.
@@ -113,9 +162,10 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 
 | Sintomo | Rimedio |
 |---|---|
-| Build: `VULKAN_SDK is not set` | Impostarla nella finestra in cui si compila |
-| Build: CMake non trovato | Il `PATH` del passo 1; con Visual Studio completo la cartella è `Community` o `Professional` sotto `Program Files` |
-| Build: `failed to remove file` su `ldictd.exe` | Il daemon è in esecuzione: `ldict service stop` |
+| Script: `there is no Vulkan SDK` | Installarlo come nei requisiti, o impostare `VULKAN_SDK` se è altrove |
+| Script: `the C++ tools of Visual Studio are missing`, o CMake | Aggiungere «Sviluppo di applicazioni desktop con C++» con Visual Studio Installer |
+| Script: `the daemon is running from the build directory` | È in esecuzione una copia compilata nel repo: il messaggio dice come fermarla |
+| Script: `the new copy … does not answer` | Il motivo è nella riga sopra. Se è `config.toml`, correggerlo e ripetere il comando; altrimenti `rollback` |
 | Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
 | Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log |
 | Exit 3, `cannot start …` con `os error 225` | Microsoft Defender ha bloccato `ldictd.exe`: i dettagli sono in Sicurezza di Windows, Cronologia protezione. È successo durante i test del servizio, con `Behavior:Win32/Persistence.A!ml`: i programmi non sono firmati e si registrano per l'avvio al login. Se consentirlo lo decide chi usa il PC |
@@ -128,6 +178,8 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 
 ## Sviluppo
 
+- Compilare senza lo script: `cargo build --release --locked --features ldictd/vulkan,ldictd/microphone`, con `VULKAN_SDK` impostata e `cmake` nel `PATH`.
+- Installazione di prova, che non tocca quella in uso: `$env:LDICT_HOME = "C:\prova\dati"` nella stessa finestra, poi `build.ps1 install -Destination C:\prova\programmi`. Servono tutti e due: senza `LDICT_HOME` lo script ferma il daemon in uso. `service install` e `service uninstall` non vanno usati, perché il valore nel registro è uno solo.
 - Elenco dei microfoni dal sistema vero, senza aprirne: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored lists_the_devices --nocapture`.
 - I test del servizio scrivono in `HKCU\...\Run` un valore `ldict-test-…` e lo tolgono; il nome viene dalla variabile `LDICT_RUN_VALUE`, che serve solo a questo. Non toccano il servizio installato. Sono esclusi di default e girano nella CI; per lanciarli: `cargo test -p ldictd --features ldictd/scripted --test blackbox service:: -- --ignored`. Sul proprio PC possono far intervenire Defender, che poi blocca `target\debug\ldictd.exe` e fa fallire anche gli altri test con `os error 225`.
 - Senza Vulkan: `--features ldictd/transcribe-cpp`, solo CPU. Senza motore, per i test: `--features ldictd/scripted`.
