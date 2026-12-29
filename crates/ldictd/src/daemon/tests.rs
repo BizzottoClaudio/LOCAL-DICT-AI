@@ -751,8 +751,9 @@ fn session_cancelled_before_the_opening_does_not_open_the_microphone() {
     daemon.cancel();
     assert_eq!(first.end().1, ExitCode::Cancelled);
     // Its turn to open never comes before the cancellation.
-    let second = daemon.listen();
-    daemon.status();
+    let mut second = daemon.listen();
+    // Accepted: another connection could be served before it.
+    second.next().unwrap();
     daemon.cancel();
     assert_eq!(second.end().1, ExitCode::Cancelled);
 
@@ -974,8 +975,9 @@ fn commands_on_the_models_are_answered_during_the_shutdown() {
     let id = || catalog[0].id.to_owned();
     let daemon = Running::with_models(directory.path(), &catalog, Box::new(engine));
     // A load that never ends holds the removal.
-    let session = daemon.listen();
-    daemon.status();
+    let mut session = daemon.listen();
+    // Accepted: another connection could be served before it.
+    session.next().unwrap();
     daemon.cancel();
     drop(session);
     let removal = daemon.request(&Request::RemoveModel { id: id() });
