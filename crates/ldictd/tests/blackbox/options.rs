@@ -85,11 +85,11 @@ fn unsupported_vocabulary_is_ignored_and_reported_once() {
 fn unsupported_language_exits_6_and_keeps_the_model() {
     let mut daemon = Daemon::start(&json!({
         "sessions": [mute(), {"steps": segment()}, mute()],
+        "loads": [{"after": "load"}],
         "decodes": [{"text": "uno fine"}],
         "languages": ["it"],
     }));
-    let refused = |daemon: &Daemon| {
-        let finished = daemon.home.listen(&["--language", "xx"]).finish();
+    let assert_refused = |finished: Finished| {
         assert_eq!(finished.code, Some(6), "{finished:?}");
         let reason = "the model does not support the language \"xx\"";
         assert_eq!(finished.stderr, format!("ldict: {reason}\n"));
@@ -99,12 +99,15 @@ fn unsupported_language_exits_6_and_keeps_the_model() {
         assert_eq!(end["message"], reason);
         assert!(events.iter().all(|event| event["event"] != "model_ready"));
     };
-    // It is known only when the model is loaded.
-    refused(&daemon);
+    // It is known only when the model is loaded, with the microphone open.
+    let session = daemon.home.listen(&["--language", "xx"]);
+    daemon.wait("opened", 1);
+    daemon.open("load");
+    assert_refused(session.finish());
     daemon.home.wait_idle();
     daemon.wait("closed", 1);
     // From then on the microphone is not even opened.
-    refused(&daemon);
+    assert_refused(daemon.home.listen(&["--language", "xx"]).finish());
     assert_eq!(daemon.count("opened"), 1);
 
     listen(&daemon, &[]).assert(0, "uno\n");
