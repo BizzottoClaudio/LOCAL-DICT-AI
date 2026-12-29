@@ -4,10 +4,20 @@
 //! held as long as the listener lives and released by the system if the
 //! process dies. The socket file alone cannot do it: between finding out that
 //! nobody answers and removing the file, another daemon may have replaced it.
+//!
+//! Permissions keep other users out, but not always: on macOS an inherited ACL
+//! prevails over the mode, and the data directory may be in a shared place. So
+//! both sides also ask the system who is at the other end.
+//!
+//! Accepted risks: a second daemon can take the socket if someone deletes the
+//! lock file while the queue is full (macOS), and a process started at the
+//! wrong moment can inherit a socket, because close-on-exec is set after the
+//! creation.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::Shutdown;
+use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -17,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::Mode;
+use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::net::{self, AddressFamily, SendFlags, SocketAddrUnix, SocketType};
 use rustix::process::{Flock, FlockType, fcntl_getlk, geteuid, umask};
@@ -29,6 +39,9 @@ const BACKLOG: i32 = 64;
 
 /// Pause between two attempts to connect to a daemon whose queue is full.
 const RETRY_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Pause before accepting again when the system is out of resources.
+const ACCEPT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Longest single `poll`, to stay within what every system accepts.
 const LONGEST_POLL: Duration = Duration::from_secs(3600);
@@ -46,6 +59,8 @@ const PEER_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// - The socket has mode 0600.
 /// - An existing socket file is removed only if nobody answers on it. Two
 ///   daemons starting together must not remove each other's socket.
+/// - `connect` refuses a daemon of another user with
+///   [`ErrorKind::PermissionDenied`]; `accept` drops the clients of others.
 #[derive(Debug, Clone)]
 pub struct UnixTransport {
     directory: PathBuf,
@@ -100,7 +115,7 @@ impl UnixTransport {
         if !metadata.is_dir() {
             return Err(insecure("is not a real directory"));
         }
-        if metadata.uid() != geteuid().as_raw() {
+        if metadata.uid() != current_user() {
             return Err(insecure("belongs to another user"));
         }
         if metadata.mode() & 0o777 != 0o700 {
@@ -116,7 +131,7 @@ impl UnixTransport {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             metadata => metadata?,
         };
-        if !metadata.file_type().is_socket() || metadata.uid() != geteuid().as_raw() {
+        if !metadata.file_type().is_socket() || metadata.uid() != current_user() {
             return Err(BindError::Insecure(format!(
                 "{} is not a socket of the current user",
                 self.socket.display()
@@ -134,6 +149,32 @@ impl UnixTransport {
         }
     }
 
+    /// Opens the lock file, if it is a regular file of the current user.
+    fn open_lock(&self, options: &mut OpenOptions) -> Result<File, BindError> {
+        let is_safe = |metadata: &Metadata| metadata.is_file() && metadata.uid() == current_user();
+        let insecure = || {
+            BindError::Insecure(format!(
+                "{} is not a regular file of the current user",
+                self.lock.display()
+            ))
+        };
+        // Without O_NONBLOCK, opening a FIFO could wait forever.
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        match options
+            .read(true)
+            .custom_flags(flags.bits().cast_signed())
+            .open(&self.lock)
+        {
+            Ok(lock) if is_safe(&lock.metadata()?) => Ok(lock),
+            Ok(_) => Err(insecure()),
+            // The reason may be what the file is.
+            Err(error) => match fs::symlink_metadata(&self.lock) {
+                Ok(metadata) if !is_safe(&metadata) => Err(insecure()),
+                _ => Err(error.into()),
+            },
+        }
+    }
+
     /// Whether a refused connection comes from a living daemon.
     ///
     /// macOS refuses connections also when the queue is full; there `fcntl`
@@ -141,24 +182,25 @@ impl UnixTransport {
     /// could trip over. Linux refuses only if nobody is listening, and there
     /// the two kinds of lock ignore each other: the answer is always no.
     fn is_locked(&self) -> io::Result<bool> {
-        let lock = match File::open(&self.lock) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-            lock => lock?,
+        let lock = match self.open_lock(&mut OpenOptions::new()) {
+            Ok(lock) => lock,
+            Err(BindError::Io(error)) if error.kind() != ErrorKind::NotFound => return Err(error),
+            // No daemon can hold a lock that is not there or that `bind` refuses.
+            Err(_) => return Ok(false),
         };
         Ok(fcntl_getlk(&lock, &Flock::from(FlockType::WriteLock))?.is_some())
     }
-}
 
-impl Transport for UnixTransport {
-    fn bind(&self) -> Result<Box<dyn Listener>, BindError> {
+    fn listen(&self) -> Result<SocketListener, BindError> {
         let address = self.address()?;
         self.secure_directory()?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&self.lock)?;
+        let lock = self.open_lock(
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600),
+        )?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(BindError::AlreadyRunning),
@@ -172,12 +214,19 @@ impl Transport for UnixTransport {
         let file = file_id(&self.socket)?;
         // Until now clients were refused.
         net::listen(&listener, BACKLOG).map_err(io::Error::from)?;
-        Ok(Box::new(SocketListener {
+        Ok(SocketListener {
             listener,
+            user: current_user(),
             path: self.socket.clone(),
             file,
             lock,
-        }))
+        })
+    }
+}
+
+impl Transport for UnixTransport {
+    fn bind(&self) -> Result<Box<dyn Listener>, BindError> {
+        Ok(Box::new(self.listen()?))
     }
 
     fn connect(&self, timeout: Duration) -> Result<Connection, ConnectError> {
@@ -185,7 +234,14 @@ impl Transport for UnixTransport {
         let deadline = Instant::now().checked_add(timeout);
         loop {
             let error = match dial(&address) {
-                Ok(stream) => return Ok(connection(stream)),
+                Ok(stream) => {
+                    let user = peer_user(&stream)?;
+                    if user != current_user() {
+                        let message = format!("the daemon belongs to the user with id {user}");
+                        return Err(io::Error::new(ErrorKind::PermissionDenied, message).into());
+                    }
+                    return Ok(connection(stream));
+                }
                 Err(error) => error,
             };
             match error.kind() {
@@ -207,6 +263,8 @@ impl Transport for UnixTransport {
 
 struct SocketListener {
     listener: UnixListener,
+    /// The only user whose clients are accepted.
+    user: u32,
     path: PathBuf,
     /// The socket file created by this listener.
     file: (u64, u64),
@@ -216,14 +274,29 @@ struct SocketListener {
 impl Listener for SocketListener {
     fn accept(&mut self) -> io::Result<Connection> {
         loop {
-            match self.listener.accept() {
+            if wait(&self.listener, PollFlags::IN, Duration::MAX)?.is_empty() {
+                continue;
+            }
+            // Without a free descriptor macOS fails, but it also throws away
+            // the client: make sure there is one before trying.
+            let descriptor = self.listener.try_clone().map(drop);
+            match descriptor.and_then(|()| self.listener.accept()) {
                 Ok((stream, _)) => {
-                    stream.set_nonblocking(true)?;
-                    return Ok(connection(stream));
+                    // Unknown if the client vanished at the wrong moment.
+                    if peer_user(&stream).is_ok_and(|user| user == self.user) {
+                        stream.set_nonblocking(true)?;
+                        return Ok(connection(stream));
+                    }
                 }
-                // The client vanished while it was in the queue.
-                Err(error) if error.kind() == ErrorKind::ConnectionAborted => {}
-                Err(error) => return Err(error),
+                Err(error) => match Errno::from_io_error(&error) {
+                    // The client vanished while it was in the queue.
+                    Some(Errno::CONNABORTED) => {}
+                    // It passes when some other connection closes.
+                    Some(Errno::MFILE | Errno::NFILE | Errno::NOBUFS | Errno::NOMEM) => {
+                        thread::sleep(ACCEPT_RETRY_INTERVAL);
+                    }
+                    _ => return Err(error),
+                },
             }
         }
     }
@@ -240,6 +313,18 @@ impl Drop for SocketListener {
         // process, which briefly holds a copy of it. Must come last.
         let _ = self.lock.unlock();
     }
+}
+
+fn current_user() -> u32 {
+    geteuid().as_raw()
+}
+
+/// The user at the other end, as it was when the connection was made.
+fn peer_user(stream: &UnixStream) -> io::Result<u32> {
+    #[cfg(target_os = "linux")]
+    return Ok(net::sockopt::socket_peercred(stream)?.uid.as_raw());
+    #[cfg(not(target_os = "linux"))]
+    return Ok(nix::unistd::getpeereid(stream)?.0.as_raw());
 }
 
 /// Device and inode of a file, without following symlinks.
@@ -288,9 +373,9 @@ fn time_left(deadline: Option<Instant>) -> Duration {
 
 /// Waits for an event. Returns no flags if there was none, possibly before
 /// `timeout`.
-fn wait(stream: &UnixStream, events: PollFlags, timeout: Duration) -> io::Result<PollFlags> {
+fn wait(socket: impl AsFd, events: PollFlags, timeout: Duration) -> io::Result<PollFlags> {
     let timeout = Timespec::try_from(timeout.min(LONGEST_POLL)).ok();
-    let mut fds = [PollFd::new(stream, events)];
+    let mut fds = [PollFd::new(&socket, events)];
     match poll(&mut fds, timeout.as_ref()) {
         Ok(_) => Ok(fds[0].revents()),
         Err(Errno::INTR) => Ok(PollFlags::empty()),
@@ -428,3 +513,6 @@ impl ConnectionWriter for SocketWriter {
         self.socket.close();
     }
 }
+
+#[cfg(test)]
+mod tests;
