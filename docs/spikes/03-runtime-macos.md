@@ -108,10 +108,11 @@ LDICT_REAL_MODELS=~/ldict-spike/models cargo test --workspace \
   --features ldictd/scripted,ldictd/metal --test blackbox real_models
 ```
 
-Senza la variabile i test scrivono `SKIPPED`. A mano, con un proprio WAV mono a 16 kHz, compilando `ldict` e `ldictd` con le stesse feature:
+Senza la variabile i test scrivono `SKIPPED`. A mano, con un proprio WAV mono a 16 kHz e due terminali, dopo `cargo build --workspace` con le stesse feature:
 
 ```sh
-export LDICT_HOME=/tmp/ldict-prova
-target/debug/ldictd --wav dettatura.wav &     # solo con la feature scripted
-target/debug/ldict listen --stop-keyword "fine dettatura" --model <percorso assoluto>.gguf
+# Il daemon si ferma alla fine di stdin: Ctrl+D.
+LDICT_HOME=/tmp/ldict-prova target/debug/ldictd --wav dettatura.wav
+# Nell'altro terminale.
+LDICT_HOME=/tmp/ldict-prova target/debug/ldict listen --stop-keyword "fine dettatura" --model <percorso assoluto>.gguf
 ```
