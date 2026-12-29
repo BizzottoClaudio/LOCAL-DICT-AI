@@ -176,6 +176,7 @@ Dimensioni e WER vengono dalle schede di transcribe.cpp v0.6.0, ricontrollate da
    - Misure sui quattro modelli: tempo fra `listen` e `ready` a modello caldo e a freddo, tempo di decodifica, caricamento a freddo, latenza di annullamento, memoria su 200 cicli carica, trascrivi, scarica, GPU dopo la sospensione, scelta della GPU se è presente anche una grafica integrata.
    - Cattura con `handy-recorder`, staccando il device e sospendendo la macchina a sessione aperta.
    - Produce: backend GPU per Windows e versione di `transcribe-cpp` da bloccare.
+   - Esito su Windows: Vulkan (SDK 1.4.350.0) e `transcribe-cpp` 0.6.0. Il file del modello va letto in sequenza prima del caricamento; la prima decodifica in assoluto su Vulkan dura 9-18 s e va fatta quando si installa o si cambia modello; Parakeet e Qwen3-ASR non si interrompono a metà decodifica.
 3. **Qualità e stop in italiano.** Corpus descritto in `TEST-PLAN.md`: circa 20–30 minuti di dettatura reale in brani da 15–20 secondi, conservati come corpus di regressione.
    - Produce: modello di default, soglia di silenzio scelta insieme alla latenza di stop, necessità di una lista di blocco per le allucinazioni di Whisper, durata minima di parlato, boosting acceso o spento per famiglia di modello.
    - I criteri sono scritti come "x errori su n registrazioni reali", non come percentuali.
@@ -222,7 +223,6 @@ Script di build che produce il bundle `.app` firmato e lo zip Windows, pagina di
 
 ## Punti ancora aperti
 
-- Cattura audio: `handy-recorder` o cpal + rubato, lo decide lo spike 2.
-- Backend GPU su Windows: Vulkan o CUDA, lo decide lo spike 2.
+- Cattura audio: `handy-recorder` 0.1.2 adottato con riserva (`docs/spikes/02-runtime-windows.md`); manca la prova con un microfono fisico, il ripiego resta cpal + rubato.
 - Modello di default: Parakeet v3 come da requisiti, salvo esito dello spike 3.
 - Nomi definitivi di CLI e daemon.
