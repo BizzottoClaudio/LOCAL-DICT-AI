@@ -57,6 +57,13 @@ pub enum Command {
     /// Install, start and stop the daemon.
     #[command(subcommand)]
     Service(ServiceCommand),
+    /// Look for what prevents from dictating, and tell what to do about it. On
+    /// macOS, in a terminal, also let the system ask for the microphone if it
+    /// has not done it yet.
+    Doctor {
+        #[arg(long, value_enum, default_value_t)]
+        format: ReportFormat,
+    },
 }
 
 /// For the commands that start the daemon if it is not running.

@@ -21,12 +21,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ldict_engine::{Engine, Gpu, LoadError, SystemClock, Vad};
+use ldict_engine::{AudioSource, Clock, Engine, Gpu, LoadError, SystemClock, Vad};
 use ldict_ipc::paths::Paths;
 use ldict_ipc::{NativeTransport, Transport};
 use ldict_models::Store;
+use ldict_proto::Reply;
+use ldict_proto::codec::encode;
 
 use config::Config;
+use daemon::examine::{self, Examiner};
 use daemon::{Backends, Daemon, Settings};
 
 /// How long a client can take to read a message before its session is cancelled.
@@ -51,6 +54,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let paths = Paths::from_env()?;
+    if std::env::args_os().skip(1).eq(["--examine"]) {
+        examine_and_print(paths)?;
+        return Ok(());
+    }
     logging::start(&paths.log_file())?;
     log::info!(
         "ldictd {} starting, process {}",
@@ -80,8 +87,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         session: config.session(),
         segmenter: config.segmenter(backends.vad.frame_samples()),
         decode: config.decode(),
-        model: config.model,
-        device: config.device,
+        config,
         config_file: paths.config,
         write_timeout,
     };
@@ -107,33 +113,68 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Answers an `Examine` on stdout, without a daemon. Writes nothing else, not
+/// even to the log.
+fn examine_and_print(paths: Paths) -> io::Result<()> {
+    let print = |reply: Reply| {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&encode(&reply))?;
+        stdout.flush()
+    };
+    print(Reply::Program(examine::this_program()))?;
+    let examiner = Examiner {
+        devices: microphone(Arc::new(SystemClock::new())).devices(),
+        models: Store::new(paths.data.join("models")),
+        config_file: paths.config,
+        running: None,
+    };
+    examiner.run(
+        |gpu| engine(gpu).device(),
+        // Without a reader the last one fails, too.
+        |check| drop(print(Reply::Check(check))),
+    );
+    print(Reply::Done)
+}
+
 /// The real ones, as far as this build has them.
 fn backends(paths: &Paths, models: Store, gpu: Gpu) -> Result<Backends, LoadError> {
     let clock = Arc::new(SystemClock::new());
-    #[cfg(feature = "microphone")]
-    let source = ldict_engine::microphone::Microphone::new(clock.clone());
-    #[cfg(not(feature = "microphone"))]
-    let source = absent::NoMicrophone;
-    let (engine, vad) = speech(paths, gpu)?;
     Ok(Backends {
-        source: Box::new(source),
-        vad,
-        engine,
+        source: microphone(clock.clone()),
+        vad: vad(paths)?,
+        engine: engine(gpu),
         clock,
         models,
     })
 }
 
-type Speech = (Box<dyn Engine>, Box<dyn Vad>);
+#[cfg(feature = "microphone")]
+fn microphone(clock: Arc<dyn Clock>) -> Box<dyn AudioSource> {
+    Box::new(ldict_engine::microphone::Microphone::new(clock))
+}
+
+#[cfg(not(feature = "microphone"))]
+fn microphone(_clock: Arc<dyn Clock>) -> Box<dyn AudioSource> {
+    Box::new(absent::NoMicrophone)
+}
 
 #[cfg(feature = "transcribe-cpp")]
-fn speech(paths: &Paths, gpu: Gpu) -> Result<Speech, LoadError> {
-    use ldict_engine::transcribe::{SileroVad, TranscribeEngine};
-    let vad = SileroVad::install(&paths.data.join("models"))?;
-    Ok((Box::new(TranscribeEngine::new(gpu)), Box::new(vad)))
+fn engine(gpu: Gpu) -> Box<dyn Engine> {
+    Box::new(ldict_engine::transcribe::TranscribeEngine::new(gpu))
 }
 
 #[cfg(not(feature = "transcribe-cpp"))]
-fn speech(_paths: &Paths, _gpu: Gpu) -> Result<Speech, LoadError> {
-    Ok((Box::new(absent::NoEngine), Box::new(absent::NoVad)))
+fn engine(_gpu: Gpu) -> Box<dyn Engine> {
+    Box::new(absent::NoEngine)
+}
+
+#[cfg(feature = "transcribe-cpp")]
+fn vad(paths: &Paths) -> Result<Box<dyn Vad>, LoadError> {
+    use ldict_engine::transcribe::SileroVad;
+    Ok(Box::new(SileroVad::install(&paths.data.join("models"))?))
+}
+
+#[cfg(not(feature = "transcribe-cpp"))]
+fn vad(_paths: &Paths) -> Result<Box<dyn Vad>, LoadError> {
+    Ok(Box::new(absent::NoVad))
 }

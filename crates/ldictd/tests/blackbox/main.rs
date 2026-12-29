@@ -6,6 +6,7 @@
 //! `cargo test --workspace --features ldictd/scripted`.
 
 mod devices;
+mod doctor;
 mod faults;
 mod lifecycle;
 mod models;

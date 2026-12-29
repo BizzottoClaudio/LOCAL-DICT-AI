@@ -1,10 +1,11 @@
-//! `ldict service` and the daemon that the other commands start, with the real
-//! launchd.
+//! `ldict service`, the daemon that the other commands start and `ldict doctor`,
+//! with the real launchd.
 //!
 //! Every test has its own bundle, its own home and its own job. launchd gives
 //! the real home of the user to what it starts, so the program of the bundle is
 //! a script, which moves to the one of the test before executing the daemon:
 //! nothing can reach the data or the job of a daemon installed on this computer.
+//! Nor its permission for the microphone: the same script answers for macOS.
 //!
 //! They are ignored by default, and run by the CI: they load jobs into the
 //! session of the user, and macOS may notify it.
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ldict_ipc::{NativeTransport, Transport};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::lifecycle::signal;
@@ -25,19 +26,33 @@ use crate::support::{Finished, Process, cli_program, dictation, eventually, star
 /// What a copy of this program has to do: see [`child`].
 const ROLE: &str = "LDICT_TEST_ROLE";
 
-/// Removes the job `$1`, and whatever it runs, when the test ends, however it
-/// ends: that is when its stdin does.
+/// Removes the job `$1`, those that `ldict doctor` derives from it and whatever
+/// they run, when the test ends, however it ends: that is when its stdin does.
+///
+/// Without the name of a job, `launchctl bootout` closes the session of the user
+/// with all its applications: hence the check on what is being removed.
 const GUARDIAN: &str = r#"
 trap '' HUP INT TERM
 cat > /dev/null
-launchctl kill SIGKILL "$1"
-launchctl bootout "$1"
-for _ in $(seq 500); do
-    launchctl print "$1" > /dev/null || break
-    sleep 0.02
-done
+remove() {
+    case "$1" in
+        gui/[0-9]*/local.ldict.test.?*) ;;
+        *) echo "not a job of the tests: $1" >&2; return ;;
+    esac
+    launchctl kill SIGKILL "$1"
+    launchctl bootout "$1"
+    for _ in $(seq 500); do
+        launchctl print "$1" > /dev/null || break
+        sleep 0.02
+    done
+}
+remove "$1"
+launchctl list | awk -v start="${1##*/}." 'index($3, start) == 1 { print $3 }' |
+    while read -r label; do remove "${1%/*}/$label"; done
 rm -rf "$2"
 "#;
+
+const DAEMON: &str = env!("CARGO_BIN_EXE_ldictd");
 
 /// A bundle in its own directory, with a private `HOME`.
 struct Installation {
@@ -74,6 +89,7 @@ impl Installation {
             target,
         };
         fs::create_dir_all(installation.data()).unwrap();
+        fs::create_dir(installation.temporary()).unwrap();
         installation.configure("");
         installation.build(&installation.bundle());
         installation
@@ -96,7 +112,7 @@ impl Installation {
         let programs = bundle.join("Contents/MacOS");
         fs::create_dir_all(&programs).unwrap();
         fs::copy(cli_program(), programs.join("ldict")).unwrap();
-        self.replace_daemon(bundle, &format!("exec '{}'", env!("CARGO_BIN_EXE_ldictd")));
+        self.replace_daemon(bundle, &format!("exec '{DAEMON}' \"$@\""));
     }
 
     /// The daemon will be these lines of shell.
@@ -115,6 +131,10 @@ impl Installation {
 
     fn home(&self) -> PathBuf {
         self.directory.join("home")
+    }
+
+    fn temporary(&self) -> PathBuf {
+        self.directory.join("tmp")
     }
 
     fn data(&self) -> PathBuf {
@@ -140,6 +160,7 @@ impl Installation {
         let mut command = Command::new(bundle.join("Contents/MacOS/ldict"));
         command
             .env("HOME", self.home())
+            .env("TMPDIR", self.temporary())
             .env("LDICT_LAUNCHD_LABEL", &self.label)
             .env_remove("LDICT_HOME")
             .args(arguments);
@@ -205,6 +226,56 @@ fn child() {
         if count > 0 {
             let _ = connection.writer.write_all(b"{\"v\":999,\"body\":{}}\n");
         }
+    }
+}
+
+/// With a `launchctl` that only takes note.
+#[test]
+fn guardian_removes_only_the_jobs_of_its_test() {
+    let label = "local.ldict.test.a";
+    let target = format!("gui/501/{label}");
+    let derived = format!("{label}.12--request-microphone");
+    let others = "1\t0\tlocal.ldict.daemon\n2\t0\tlocal.ldict.test.ab\n";
+    for (target, list, removed) in [
+        (&*target, String::new(), vec![&*target]),
+        (&target, others.into(), vec![&target]),
+        (
+            &target,
+            format!("{others}3\t0\t{derived}\n"),
+            vec![&target, &*format!("gui/501/{derived}")],
+        ),
+        ("gui/501/", String::new(), vec![]),
+        ("gui/501/local.ldict.daemon", others.into(), vec![]),
+        ("", String::new(), vec![]),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        fs::write(path("list"), list).unwrap();
+        fs::write(
+            path("launchctl"),
+            "#!/bin/sh\ncd \"${0%/*}\"\necho \"$*\" >> calls\n\
+             case $1 in list) cat list ;; print) exit 113 ;; esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(path("launchctl"), Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir(path("files")).unwrap();
+        let mut guardian = Command::new("/bin/sh");
+        guardian
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", directory.path().display()),
+            )
+            .args(["-c", GUARDIAN, "guardian", target])
+            .arg(path("files"));
+        Process::spawn(&mut guardian).release();
+        let calls = fs::read_to_string(path("calls")).unwrap();
+        let bootout = calls
+            .lines()
+            .filter_map(|call| call.strip_prefix("bootout "));
+        assert_eq!(bootout.collect::<Vec<_>>(), removed, "{target:?}: {calls}");
+        let kill = calls.lines().filter(|call| call.starts_with("kill"));
+        assert_eq!(kill.count(), removed.len());
+        assert!(!path("files").exists());
     }
 }
 
@@ -515,4 +586,330 @@ fn restart_works_against_older_protocol() {
     installation.run(&["service", "restart"]).assert(0, "");
     assert!(!is_running(other));
     assert_eq!(installation.run(&["models", "list"]).code, Some(0));
+}
+
+/// Instead of macOS, the file `permission` tells the permission to new
+/// processes. The daemon goes on seeing the one with which it was started, and
+/// who asks goes on waiting, as on macOS 26.
+const SUBSTITUTE: &str = r#"
+case "$1" in
+    "") ;;
+    --microphone-permission) cat "$HOME/permission"; exit ;;
+    --request-microphone) echo asked >> "$HOME/asked"; exec sleep 600 ;;
+    *) exec "$DAEMON" "$@" ;;
+esac
+[ -p "$HOME/in" ] || mkfifo "$HOME/in"
+# The end of stdin would stop it: a FIFO open for writing does not end.
+exec "$DAEMON" --script "$HOME/$(cat "$HOME/permission")" 0<> "$HOME/in"
+"#;
+
+impl Installation {
+    /// Installed and running, with all that dictation needs but, maybe, the
+    /// permission.
+    fn with_permission(permission: &str) -> Self {
+        let installation = Self::new();
+        let model = installation.home().join("model.gguf");
+        fs::write(&model, "").unwrap();
+        let configuration = format!("model = '{}'\n", model.display());
+        fs::write(installation.data().join("config.toml"), configuration).unwrap();
+        for permission in ["authorized", "denied", "not determined"] {
+            let script = json!({"sessions": [{}], "permission": permission});
+            fs::write(installation.home().join(permission), script.to_string()).unwrap();
+        }
+        installation.decide(permission);
+        let daemon = format!("DAEMON='{DAEMON}'\n{SUBSTITUTE}");
+        installation.replace_daemon(&installation.bundle(), &daemon);
+        installation.run(&["service", "install"]).assert(0, "");
+        installation
+    }
+
+    /// The user does, or has done.
+    fn decide(&self, permission: &str) {
+        // In one step: somebody may be reading it.
+        let file = self.home().join("next");
+        fs::write(&file, permission).unwrap();
+        fs::rename(file, self.home().join("permission")).unwrap();
+    }
+
+    /// How many times the user has been asked.
+    fn asked(&self) -> usize {
+        let asked = fs::read_to_string(self.home().join("asked")).unwrap_or_default();
+        asked.lines().count()
+    }
+
+    /// Runs `ldict` in a terminal of its own, whose keyboard is its stdin.
+    fn in_terminal(&self, arguments: &[&str]) -> Process {
+        let ldict = self.cli(arguments);
+        let mut script = Command::new("/usr/bin/script");
+        script.args(["-q", "/dev/null"]).arg(ldict.get_program());
+        script.args(ldict.get_args());
+        for (name, value) in ldict.get_envs() {
+            match value {
+                Some(value) => script.env(name, value),
+                None => script.env_remove(name),
+            };
+        }
+        Process::spawn(&mut script)
+    }
+
+    /// The exit code of `doctor` and its checks.
+    fn examine(&self, bundle: &Path) -> (i32, Value) {
+        let mut doctor = self.cli_in(bundle, &["doctor", "--format", "json"]);
+        let finished = Process::spawn(&mut doctor).finish();
+        assert_eq!(finished.stderr, "");
+        let mut report: Value = serde_json::from_str(&finished.stdout).unwrap();
+        (finished.code.unwrap(), report["checks"].take())
+    }
+
+    /// Of what `doctor` has started.
+    fn assert_nothing_left(&self) {
+        let mut list = Command::new("launchctl");
+        let list = Process::spawn(list.arg("list")).finish();
+        assert!(!list.stdout.contains(&format!("{}.", self.label)));
+        assert_eq!(fs::read_dir(self.temporary()).unwrap().count(), 0);
+    }
+}
+
+#[track_caller]
+fn assert_check(checks: &Value, name: &str, status: &str, message: &str, remedy: &str) {
+    let mut all = checks.as_array().unwrap().iter();
+    let check = all.find(|check| check["check"] == name).unwrap();
+    assert_eq!(check["status"], status, "{check}");
+    assert!(
+        check["message"].as_str().unwrap().contains(message),
+        "{check}"
+    );
+    assert!(
+        check["remedy"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(remedy),
+        "{check}"
+    );
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn doctor_changes_nothing() {
+    let installation = Installation::with_permission("authorized");
+    let program = installation.bundle().join("Contents/MacOS/ldictd");
+    let program = program.to_str().unwrap();
+    let (daemon, job) = (installation.daemon(), installation.job());
+    let (code, checks) = installation.examine(&installation.bundle());
+    assert_eq!(code, 0, "{checks}");
+    assert_check(&checks, "daemon", "ok", "running", "");
+    assert_check(&checks, "autostart", "ok", program, "");
+    assert_check(&checks, "permission", "ok", "authorized", "");
+    assert_eq!((installation.daemon(), installation.job()), (daemon, job));
+
+    // Stopped, it stays so, and the permission is the one of the bundle.
+    installation.run(&["service", "stop"]).assert(0, "");
+    let (code, checks) = installation.examine(&installation.bundle());
+    // The one of this test has no microphone, unless it follows a script.
+    assert_ne!(code, 3, "{checks}");
+    assert_check(
+        &checks,
+        "daemon",
+        "warning",
+        "not running",
+        "ldict service start",
+    );
+    assert_check(&checks, "autostart", "ok", program, "");
+    assert_check(&checks, "permission", "ok", "authorized", "");
+    assert_eq!(installation.daemon(), None);
+    assert_eq!(installation.listened(), 1);
+    assert_eq!(installation.asked(), 0);
+    installation.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn doctor_tells_what_is_wrong_with_the_installation() {
+    let installation = Installation::with_permission("authorized");
+    let bundle = installation.bundle();
+    let install = |bundle: &Path| {
+        let program = bundle.join("Contents/MacOS/ldict");
+        format!("run \"{}\" service install", program.display())
+    };
+
+    let elsewhere = installation.directory.join("moved/LDict.app");
+    installation.build(&elsewhere);
+    let (code, checks) = installation.examine(&elsewhere);
+    assert_eq!(code, 0, "{checks}");
+    let installed = bundle.join("Contents/MacOS/ldictd");
+    let installed = installed.to_str().unwrap();
+    assert_check(
+        &checks,
+        "autostart",
+        "warning",
+        installed,
+        &install(&elsewhere),
+    );
+
+    // Disabled by the user, for example.
+    installation.run(&["service", "stop"]).assert(0, "");
+    let mut bootout = Command::new("launchctl");
+    let bootout = Process::spawn(bootout.args(["bootout", &installation.target])).finish();
+    assert_eq!(bootout.code, Some(0), "{bootout:?}");
+    eventually("the end of the job", || installation.job().is_none());
+    let (code, checks) = installation.examine(&bundle);
+    assert_eq!(code, 3, "{checks}");
+    assert_check(
+        &checks,
+        "daemon",
+        "problem",
+        "not installed",
+        &install(&bundle),
+    );
+    assert_check(
+        &checks,
+        "autostart",
+        "warning",
+        "did not load",
+        "Login Items",
+    );
+    assert_check(&checks, "permission", "unknown", "not installed", "");
+
+    installation.run(&["service", "install"]).assert(0, "");
+    installation.run(&["service", "stop"]).assert(0, "");
+    fs::remove_file(installed).unwrap();
+    let (code, checks) = installation.examine(&bundle);
+    assert_eq!(code, 3, "{checks}");
+    assert_check(
+        &checks,
+        "daemon",
+        "problem",
+        "is missing",
+        &install(&bundle),
+    );
+    assert_check(
+        &checks,
+        "autostart",
+        "warning",
+        "is missing",
+        &install(&bundle),
+    );
+
+    installation.run(&["service", "uninstall"]).assert(0, "");
+    let (code, checks) = installation.examine(&bundle);
+    assert_eq!(code, 3, "{checks}");
+    assert_check(
+        &checks,
+        "autostart",
+        "warning",
+        "not installed",
+        &install(&bundle),
+    );
+    assert_eq!(installation.job(), None);
+    installation.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn consent_during_doctor_restarts_the_daemon() {
+    let installation = Installation::with_permission("not determined");
+    let before = installation.daemon();
+    let doctor = installation.in_terminal(&["doctor"]);
+    eventually("the request", || installation.asked() == 1);
+    installation.decide("authorized");
+    let doctor = doctor.finish();
+    assert_eq!(doctor.code, Some(0), "{doctor:?}");
+    assert!(doctor.stdout.contains("macOS is asking"), "{doctor:?}");
+    assert!(
+        doctor
+            .stdout
+            .contains("ok       permission      authorized"),
+        "{doctor:?}"
+    );
+    assert_ne!(installation.daemon(), before);
+    assert_eq!(installation.asked(), 1);
+    installation.assert_nothing_left();
+    // Not asked again.
+    let doctor = installation.in_terminal(&["doctor"]).finish();
+    assert_eq!(doctor.code, Some(0), "{doctor:?}");
+    assert_eq!(installation.asked(), 1);
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn refusal_during_doctor_exits_5_and_tells_where_to_change_it() {
+    let installation = Installation::with_permission("not determined");
+    let before = installation.daemon();
+    let doctor = installation.in_terminal(&["doctor"]);
+    eventually("the request", || installation.asked() == 1);
+    installation.decide("denied");
+    let doctor = doctor.finish();
+    assert_eq!(doctor.code, Some(5), "{doctor:?}");
+    assert!(
+        doctor.stdout.contains("PROBLEM  permission      denied"),
+        "{doctor:?}"
+    );
+    assert!(doctor.stdout.contains("System Settings"), "{doctor:?}");
+    assert_eq!(installation.daemon(), before);
+    installation.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn doctor_interrupted_during_the_request_leaves_nothing() {
+    let installation = Installation::with_permission("not determined");
+    let mut doctor = installation.in_terminal(&["doctor"]);
+    eventually("the request", || installation.asked() == 1);
+    doctor.stdin.as_mut().unwrap().write_all(b"\x03").unwrap();
+    let doctor = doctor.finish();
+    assert_eq!(doctor.code, Some(130), "{doctor:?}");
+    installation.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn request_that_cannot_be_made_is_reported() {
+    let installation = Installation::with_permission("not determined");
+    let daemon = SUBSTITUTE.replace("exec sleep 600", "echo broken bundle; exit 1");
+    let daemon = format!("DAEMON='{DAEMON}'\n{daemon}");
+    installation.replace_daemon(&installation.bundle(), &daemon);
+    let doctor = installation.in_terminal(&["doctor"]).finish();
+    assert_eq!(doctor.code, Some(5), "{doctor:?}");
+    assert!(doctor.stdout.contains("broken bundle"), "{doctor:?}");
+    assert!(doctor.stdout.contains("PROBLEM  permission"), "{doctor:?}");
+    installation.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn doctor_for_a_program_never_asks() {
+    let installation = Installation::with_permission("not determined");
+    for doctor in [
+        installation.in_terminal(&["doctor", "--format", "json"]),
+        Process::spawn(&mut installation.cli(&["doctor"])),
+    ] {
+        let doctor = doctor.finish();
+        assert_eq!(doctor.code, Some(5), "{doctor:?}");
+        assert!(
+            doctor.stdout.contains("run `ldict doctor` in a terminal"),
+            "{doctor:?}"
+        );
+    }
+    assert_eq!(installation.asked(), 0);
+    installation.assert_nothing_left();
+}
+
+/// The user agreed, but the daemon has not noticed.
+#[test]
+#[ignore = "loads jobs into launchd: run it on purpose"]
+fn doctor_finds_a_daemon_older_than_the_permission() {
+    let installation = Installation::with_permission("not determined");
+    installation.decide("authorized");
+    let (code, checks) = installation.examine(&installation.bundle());
+    assert_eq!(code, 5, "{checks}");
+    assert_check(
+        &checks,
+        "permission",
+        "problem",
+        "authorized, but",
+        "ldict service restart",
+    );
+    installation.run(&["service", "restart"]).assert(0, "");
+    let (code, checks) = installation.examine(&installation.bundle());
+    assert_eq!(code, 0, "{checks}");
 }

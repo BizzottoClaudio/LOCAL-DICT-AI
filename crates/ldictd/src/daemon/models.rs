@@ -6,6 +6,7 @@
 //! nothing down; one that closes the connection cancels it.
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -89,6 +90,12 @@ pub fn list(store: &Store, default: Option<&Model>) -> Result<Vec<ModelInfo>, Re
     Ok(models.into_iter().map(describe).collect())
 }
 
+/// The model of the catalog with this id or, if there is none, this path.
+pub fn known(store: &Store, model: &str) -> Option<&'static Model> {
+    let found = store.find(model);
+    found.or_else(|| store.model_at(Path::new(model)))
+}
+
 /// Refuses a model that is not there.
 pub fn require(store: &Store, model: &Model) -> Result<(), Refusal> {
     match store.state(model) {
@@ -98,7 +105,7 @@ pub fn require(store: &Store, model: &Model) -> Result<(), Refusal> {
     }
 }
 
-fn unreadable(error: &Error) -> Refusal {
+pub fn unreadable(error: &Error) -> Refusal {
     Refusal::new(
         ErrorKind::Internal,
         format!("cannot read the directory of the models: {error}"),

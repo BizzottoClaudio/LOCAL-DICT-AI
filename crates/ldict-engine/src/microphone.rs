@@ -6,10 +6,10 @@ use std::thread;
 use std::time::Duration;
 
 use handy_recorder::{
-    AudioChunk, Error, ErrorKind, Permission, Recorder, RecorderConfig, Sink, list_input_devices,
+    AudioChunk, Error, ErrorKind, Recorder, RecorderConfig, Sink, list_input_devices,
     permission_status,
 };
-use ldict_proto::{DeviceInfo, InputDevice, SAMPLE_RATE_HZ};
+use ldict_proto::{DeviceInfo, InputDevice, Permission, SAMPLE_RATE_HZ};
 
 use crate::{
     AudioEvent, AudioFault, AudioSink, AudioSource, Capture, Clock, DeviceList, ListError,
@@ -60,7 +60,7 @@ impl AudioSource for Microphone {
         device: Option<&str>,
         sink: AudioSink,
     ) -> Result<Box<dyn Capture>, OpenError> {
-        permission()?;
+        allowed(permission())?;
         let capture = start(device, sink, self.clock.clone(), |config, on_failure| {
             Recorder::open_with_failure_handler(config, on_failure)
         })?;
@@ -88,6 +88,10 @@ impl DeviceList for SystemDevices {
             })
             .collect())
     }
+
+    fn permission(&self) -> Permission {
+        permission()
+    }
 }
 
 /// Runs an operation that may never end. In that case its thread is lost.
@@ -109,26 +113,26 @@ fn within<T: Send + 'static>(
 }
 
 /// Whether this process can use the microphone. Never provokes the prompt.
-///
-/// # Errors
-///
-/// [`OpenError::PermissionDenied`] or [`OpenError::PermissionNotDetermined`];
-/// on macOS also [`OpenError::Unavailable`], if the system gives no answer.
-pub fn permission() -> Result<(), OpenError> {
-    allowed(permission_status())
+pub fn permission() -> Permission {
+    match permission_status() {
+        handy_recorder::Permission::Granted => Permission::Authorized,
+        handy_recorder::Permission::Denied => Permission::Denied,
+        handy_recorder::Permission::NotDetermined => Permission::NotDetermined,
+        _ => Permission::Unknown,
+    }
 }
 
 fn allowed(permission: Permission) -> Result<(), OpenError> {
     match permission {
-        Permission::Granted => Ok(()),
+        Permission::Authorized => Ok(()),
         Permission::Denied => Err(OpenError::PermissionDenied),
         Permission::NotDetermined => Err(OpenError::PermissionNotDetermined),
         // Opening could provoke the prompt.
-        _ if cfg!(target_os = "macos") => Err(OpenError::Unavailable(
+        Permission::Unknown if cfg!(target_os = "macos") => Err(OpenError::Unavailable(
             "the system does not say whether access is authorized".into(),
         )),
         // Windows has no prompt, and refuses to open if access is denied.
-        _ => Ok(()),
+        Permission::Unknown => Ok(()),
     }
 }
 
@@ -143,17 +147,17 @@ fn allowed(permission: Permission) -> Result<(), OpenError> {
 ///
 /// # Errors
 ///
-/// Those of [`permission`], [`OpenError::PermissionNotDetermined`] meaning
-/// that nobody answered in time; [`OpenError::Unavailable`] if there is no
-/// device to ask for.
+/// [`OpenError::PermissionDenied`]; [`OpenError::PermissionNotDetermined`] if
+/// nobody answered in time; [`OpenError::Unavailable`] if there is no device to
+/// ask for, or the system does not tell the answer.
 #[cfg(target_os = "macos")]
 pub fn request_permission(timeout: Duration) -> Result<(), OpenError> {
     use std::time::Instant;
 
     use handy_recorder::CollectingSink;
 
-    if permission() != Err(OpenError::PermissionNotDetermined) {
-        return permission();
+    if permission() != Permission::NotDetermined {
+        return allowed(permission());
     }
     let deadline = Instant::now() + timeout;
     // Never started: the recorder discards what it receives.
@@ -163,10 +167,10 @@ pub fn request_permission(timeout: Duration) -> Result<(), OpenError> {
         Err(error) if error.kind() == ErrorKind::OpenTimedOut => None,
         Err(error) => return Err(open_error(&error)),
     };
-    while permission() == Err(OpenError::PermissionNotDetermined) && Instant::now() < deadline {
+    while permission() == Permission::NotDetermined && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(200));
     }
-    permission()
+    allowed(permission())
 }
 
 type FailureHandler = Box<dyn FnOnce(Error) + Send>;
@@ -311,7 +315,7 @@ mod tests {
 
     #[test]
     fn only_an_undecided_or_unknown_permission_stops_macos() {
-        assert_eq!(allowed(Permission::Granted), Ok(()));
+        assert_eq!(allowed(Permission::Authorized), Ok(()));
         assert_eq!(
             allowed(Permission::Denied),
             Err(OpenError::PermissionDenied)

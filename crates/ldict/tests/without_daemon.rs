@@ -64,13 +64,17 @@ fn usage_errors_exit_2_with_nothing_on_stdout() {
         &["models", "rm", "a", "b"],
         &["service"],
         &["service", "status"],
+        &["doctor", "--format", "jsonl"],
+        &["doctor", "--no-start"],
     ] {
         let output = ldict(home.path(), arguments);
         assert_output(&output, 2, "");
         assert!(!output.stderr.is_empty());
     }
-    let output = ldict(Path::new("relative"), &["status"]);
-    assert_output(&output, 2, "");
+    for command in ["status", "doctor"] {
+        let output = ldict(Path::new("relative"), &[command]);
+        assert_output(&output, 2, "");
+    }
 }
 
 #[test]

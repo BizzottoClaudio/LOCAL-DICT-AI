@@ -5,6 +5,7 @@
 
 mod arguments;
 mod devices;
+mod doctor;
 mod link;
 mod listen;
 mod models;
@@ -37,6 +38,7 @@ fn main() -> std::process::ExitCode {
         Command::Devices { start, command } => devices::run(command, start.into()),
         Command::Models { start, command } => models::run(command, start.into()),
         Command::Service(command) => service::run(command),
+        Command::Doctor { format } => doctor::run(format),
     };
     code.into()
 }

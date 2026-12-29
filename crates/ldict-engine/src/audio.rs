@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ldict_proto::{DeviceInfo, ErrorKind, InputDevice};
+use ldict_proto::{DeviceInfo, ErrorKind, InputDevice, Permission};
 
 /// Where the audio comes from: a microphone, or a script.
 pub trait AudioSource: Send {
@@ -39,6 +39,9 @@ pub trait DeviceList: Send + Sync {
     ///
     /// If the system does not tell.
     fn list(&self) -> Result<Vec<InputDevice>, ListError>;
+
+    /// Whether this process can open them. Never provokes the system prompt.
+    fn permission(&self) -> Permission;
 }
 
 /// The devices cannot be listed; carries the reason.
@@ -87,10 +90,12 @@ pub enum AudioFault {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
     /// The user, or a policy, denied access.
-    #[error("access to the microphone is denied")]
+    #[error("access to the microphone is denied; `ldict doctor` tells where to allow it")]
     PermissionDenied,
     /// The user has not been asked yet.
-    #[error("access to the microphone has not been authorized yet; run `ldict doctor`")]
+    #[error(
+        "access to the microphone has not been authorized yet; run `ldict doctor` in a terminal"
+    )]
     PermissionNotDetermined,
     /// The device with the requested id is not connected, or not any more.
     #[error("the microphone is not connected")]

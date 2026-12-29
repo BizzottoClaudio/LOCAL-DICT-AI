@@ -34,22 +34,28 @@ impl TranscribeEngine {
     }
 
     /// What the library has to be asked for.
-    fn device(&self) -> Result<ModelOptions, LoadError> {
+    fn options(&self) -> Result<ModelOptions, LoadError> {
         let mut options = ModelOptions::default();
         match self.gpu {
             Gpu::Auto => {}
             // The same that the automatic choice falls back to.
             Gpu::Off => options.backend = Backend::CpuAccel,
             Gpu::Named(_) => {
-                silence();
-                let mut gpus = transcribe_cpp::devices();
-                gpus.retain(is_gpu);
+                let mut gpus = gpus();
                 let names: Vec<String> = gpus.iter().map(name).collect();
                 options.device = self.gpu.find(&names)?.map(|index| gpus.swap_remove(index));
             }
         }
         Ok(options)
     }
+}
+
+/// Those that this build can use.
+fn gpus() -> Vec<Device> {
+    silence();
+    let mut devices = transcribe_cpp::devices();
+    devices.retain(is_gpu);
+    devices
 }
 
 fn is_gpu(device: &Device) -> bool {
@@ -67,7 +73,7 @@ fn name(device: &Device) -> String {
 
 impl Engine for TranscribeEngine {
     fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
-        let options = self.device()?;
+        let options = self.options()?;
         read_ahead(path).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => LoadError::NotFound(path.into()),
             _ => failed(path, error),
@@ -85,6 +91,18 @@ impl Engine for TranscribeEngine {
             model => model,
         };
         Ok(Box::new(model.map_err(|error| failed(path, error))?))
+    }
+
+    fn device(&self) -> Result<String, LoadError> {
+        let chosen = match self.gpu {
+            Gpu::Off => None,
+            Gpu::Named(_) => self.options()?.device,
+            // The library tries the integrated ones after all the others.
+            Gpu::Auto => gpus()
+                .into_iter()
+                .min_by_key(|gpu| gpu.device_type == DeviceType::Igpu),
+        };
+        Ok(chosen.as_ref().map_or_else(|| CPU.into(), name))
     }
 }
 

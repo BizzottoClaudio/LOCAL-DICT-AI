@@ -184,3 +184,13 @@ C'è una sola dettatura alla volta per utente, fra tutte le applicazioni. Chi ar
 ```
 
 `session` è `null` se il microfono è libero, `client_pid` è il processo `ldict listen`. Fra la risposta e il proprio `listen` può inserirsi un altro: exit 4 va gestito comunque.
+
+## Se la dettatura non parte
+
+`ldict doctor --format json` dice perché, senza aprire il microfono e senza chiedere permessi. Dà exit 0 se si può dettare, altrimenti il codice che darebbe `listen`, e risponde anche a daemon fermo. Può metterci qualche secondo.
+
+```json
+{"checks":[{"check":"model","status":"problem","message":"whisper-small is not downloaded","remedy":"run `ldict models pull whisper-small`","error_kind":"model_unavailable"}],"paths":{"configuration":"…","models":"…","log":"…"}}
+```
+
+`checks` ha sempre tutte le voci, qui una sola: `versions`, `daemon`, `autostart`, `configuration`, `permission`, `microphone`, `model`, `gpu`, `paths`. `status` è `ok`, `warning` (si può dettare lo stesso), `problem` o `unknown`. `message` e `remedy` sono da mostrare all'utente, non da interpretare: possono cambiare.

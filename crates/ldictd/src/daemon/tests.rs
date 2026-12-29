@@ -74,7 +74,7 @@ impl Running {
             engine,
             Store::new(directory).with_catalog(catalog.to_vec().leak()),
             |settings| {
-                settings.model = Some(catalog[0].id.into());
+                settings.config.model = Some(catalog[0].id.into());
                 settings.write_timeout = Duration::from_millis(50);
             },
         )
@@ -93,8 +93,10 @@ impl Running {
             session: SessionConfig::default(),
             segmenter: SegmenterConfig::new(FRAME),
             decode: DecodeOptions::default(),
-            model: Some(MODEL.into()),
-            device: None,
+            config: Config {
+                model: Some(MODEL.into()),
+                ..Config::default()
+            },
             config_file: "config.toml".into(),
             write_timeout: Duration::from_secs(60),
         };
@@ -288,7 +290,7 @@ fn unusable_model_choices_are_refused_without_opening_the_microphone() {
         Box::new(source),
         Box::new(ScriptedVad::new(FRAME, &[])),
         Box::new(ScriptedEngine::new([])),
-        |settings| settings.model = None,
+        |settings| settings.config.model = None,
     );
     let (end, code) = daemon.listen().end();
     assert_eq!(code, ExitCode::Model);
@@ -499,6 +501,10 @@ impl Engine for Fragile {
             return Ok(Box::new(FragileModel(model)));
         }
         Ok(model)
+    }
+
+    fn device(&self) -> Result<String, LoadError> {
+        self.inner.device()
     }
 }
 
@@ -889,6 +895,10 @@ impl Engine for Watching {
             file: path.into(),
             unloaded: self.0.clone(),
         }))
+    }
+
+    fn device(&self) -> Result<String, LoadError> {
+        Ok(CPU.into())
     }
 }
 

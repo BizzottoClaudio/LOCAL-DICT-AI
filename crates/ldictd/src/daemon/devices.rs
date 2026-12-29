@@ -63,7 +63,7 @@ impl Choice {
     }
 }
 
-fn describe<'a>(devices: impl IntoIterator<Item = &'a InputDevice>) -> String {
+pub fn describe<'a>(devices: impl IntoIterator<Item = &'a InputDevice>) -> String {
     let devices = devices.into_iter();
     let devices: Vec<String> = devices
         .map(|device| format!("{:?} ({})", device.name, device.id))
@@ -113,6 +113,7 @@ mod tests {
     use std::sync::mpsc;
 
     use ldict_engine::ListError;
+    use ldict_proto::Permission;
 
     use super::*;
 
@@ -182,6 +183,10 @@ mod tests {
         fn list(&self) -> Result<Vec<InputDevice>, ListError> {
             assert_ne!(self.0.fetch_add(1, Ordering::SeqCst), 0, "scripted panic");
             Ok(devices())
+        }
+
+        fn permission(&self) -> Permission {
+            Permission::Authorized
         }
     }
 

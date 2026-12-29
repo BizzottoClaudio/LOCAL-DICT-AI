@@ -34,7 +34,6 @@ CERT_NAME="LDict Signing"
 die() { echo "error: $*" >&2; exit 1; }
 loaded() { launchctl print "$DOMAIN/${1:-$LABEL}" >/dev/null 2>&1; }
 unloaded() { ! loaded "$@"; }
-stopped() { ! launchctl print "$DOMAIN/${1:-$LABEL}" 2>/dev/null | grep -q '^	pid = '; }
 # service BUNDLE COMMAND: `ldict service` of that bundle.
 service() { env -u LDICT_HOME "$1/Contents/MacOS/ldict" service "$2"; }
 # "designated => ..." without its prefix, as codesign -R wants it.
@@ -181,65 +180,21 @@ cmd_restart() {
     echo "restarted"
 }
 
-# "(never exited)" until it ends.
-exit_code() { launchctl print "$DOMAIN/$1" | sed -n 's/^	last exit code = \([0-9][0-9]*\).*/\1/p'; }
-finished() { stopped "$1" && [ -n "$(exit_code "$1")" ]; }
+# Asks for the microphone if macOS has not done it yet, and restarts the daemon.
+cmd_authorize() { doctor; }
 
-# launch LABEL DIRECTORY ARGUMENT: starts the installed bundle with one
-# argument, as launchd runs the daemon: from this shell macOS would attribute
-# the microphone to the terminal. What it prints goes to DIRECTORY/output.
-launch() {
-    [ -f "$PLIST" ] || die "not installed: run install"
-    unload "$1"
-    cp "$PLIST" "$2/job.plist"
-    plutil -replace Label -string "$1" "$2/job.plist"
-    plutil -insert ProgramArguments.1 -string "$3" "$2/job.plist"
-    plutil -replace StandardOutPath -string "$2/output" "$2/job.plist"
-    plutil -replace StandardErrorPath -string "$2/output" "$2/job.plist"
-    launchctl bootstrap "$DOMAIN" "$2/job.plist"
-}
+# Without a terminal it never asks.
+cmd_permission() { doctor </dev/null; }
 
-cmd_permission() {
-    local name=$LABEL.permission tmp code
-    tmp=$(mktemp -d)
-    launch "$name" "$tmp" --microphone-permission
-    wait_until 30 finished "$name" || echo "no answer from the bundle" >&2
-    code=$(exit_code "$name")
-    unload "$name"
-    cat "$tmp/output"
-    rm -rf "${tmp:?}"
-    return "${code:-1}"
-}
-
-cmd_authorize() {
-    local name=$LABEL.request tmp state
-    state=$(cmd_permission)
-    if [ "$state" = "not determined" ]; then
-        echo "answer the request of macOS within two minutes"
-        tmp=$(mktemp -d)
-        launch "$name" "$tmp" --request-microphone
-        # The process that asks may never see the answer: new ones do.
-        while ! finished "$name"; do
-            state=$(cmd_permission)
-            [ "$state" = "not determined" ] || break
-            sleep 1
-        done
-        state=$(cmd_permission)
-        unload "$name"
-        [ "$state" != "not determined" ] || cat "$tmp/output" >&2
-        rm -rf "${tmp:?}"
-    fi
-    echo "$state"
-    if [ "$state" != authorized ]; then
-        echo "if it was denied: System Settings > Privacy & Security > Microphone > LDict" >&2
-        return 1
-    fi
-    # Always: the daemon may have started before the answer.
-    cmd_restart
+doctor() {
+    [ -x "$APP/Contents/MacOS/ldict" ] || die "not installed: run install"
+    "$APP/Contents/MacOS/ldict" doctor --help >/dev/null 2>&1 \
+        || die "the installed version is older than this script: run update"
+    env -u LDICT_HOME "$APP/Contents/MacOS/ldict" doctor
 }
 
 cmd_uninstall() {
-    unload "$LABEL.permission"; unload "$LABEL.request"; unload "$LABEL"
+    unload "$LABEL"
     rm -rf "${APP:?}" "${APP:?}.new" "${APP:?}.old" "${PLIST:?}" "${LOG_DIR:?}" "${DATA:?}/run"
     rmdir "$DATA" 2>/dev/null || true
     echo "removed agent, bundle, socket and logs"
@@ -259,10 +214,10 @@ case ${1:-} in
     *) cat >&2 <<EOF
 usage: $0 <command>
   install      build, sign and install the bundle, and start the daemon
-  authorize    let macOS ask for the microphone in the name of the daemon
+  authorize    ldict doctor: lets macOS ask for the microphone, if it has not yet
   update       build, replace the installed bundle and restart the daemon
   restart      restart the daemon
-  permission   print the state of the microphone permission, without asking
+  permission   ldict doctor, without asking for the microphone
   uninstall    remove everything but configuration, models and certificate
   purge        uninstall, then remove certificate and build
   build        only build and sign

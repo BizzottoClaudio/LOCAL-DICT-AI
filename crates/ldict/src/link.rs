@@ -62,8 +62,9 @@ pub fn paths() -> Result<Paths, Failure> {
     })
 }
 
-/// Connects, possibly after starting the daemon, and sends the request. The connection stays open until both the
-/// returned values are dropped, or the writer is shut down.
+/// Connects, possibly after starting the daemon, and sends the request. The
+/// connection stays open until both the returned values are dropped, or the
+/// writer is shut down.
 pub fn send(
     request: &Request,
     start: Start,
@@ -76,21 +77,34 @@ pub fn send(
         }
         result => result?,
     };
+    Ok(self::request(connection, request))
+}
+
+/// Sends the request on a new connection, open for as long as in [`send`].
+pub fn request(connection: Connection, request: &Request) -> (Replies, Box<dyn ConnectionWriter>) {
     let Connection { reader, mut writer } = connection;
     let delivered = writer
         .set_write_timeout(Some(TIMEOUT))
         .and_then(|()| writer.write_all(&encode(request)));
     let replies = Replies {
-        reader,
-        decoder: Decoder::new(),
-        pending: Vec::new().into_iter(),
         // Not yet a failure: the daemon may have answered before closing.
         undelivered: delivered.is_err(),
+        ..Replies::new(reader)
     };
-    Ok((replies, writer))
+    (replies, writer)
 }
 
 impl Replies {
+    /// Replies to be read from here.
+    pub fn new(reader: Box<dyn Read + Send>) -> Self {
+        Self {
+            reader,
+            decoder: Decoder::new(),
+            pending: Vec::new().into_iter(),
+            undelivered: false,
+        }
+    }
+
     /// Waits for the next reply. After the last one there is only a failure.
     pub fn next(&mut self) -> Result<Reply, Failure> {
         loop {

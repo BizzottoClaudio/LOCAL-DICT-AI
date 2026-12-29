@@ -47,7 +47,7 @@ use ldict_engine::{
     VadError,
 };
 use ldict_models::{CATALOG, Store};
-use ldict_proto::{DeviceInfo, InputDevice, SAMPLE_RATE_HZ};
+use ldict_proto::{DeviceInfo, InputDevice, Permission, SAMPLE_RATE_HZ};
 use serde::Deserialize;
 
 use crate::WRITE_TIMEOUT;
@@ -69,6 +69,9 @@ struct Script {
     devices: Option<Vec<InputDevice>>,
     /// Holds every list of the microphones.
     list_after: Option<String>,
+    /// What the system says of the permission, whatever happens in `sessions`:
+    /// `denied`, for example. Without a value it is `authorized`.
+    permission: Option<String>,
     /// One for each load; those not listed succeed.
     #[serde(default)]
     loads: Vec<Load>,
@@ -233,6 +236,10 @@ pub fn load<E: Error + 'static>(
             devices: ObservedDevices {
                 gate: script.list_after.map(|name| gates.named(&name)),
                 devices: devices.clone(),
+                permission: match script.permission {
+                    None => Permission::Authorized,
+                    Some(name) => Permission::parse(&name).ok_or("no such permission")?,
+                },
             },
         }),
         vad: Box::new(Detector {
@@ -429,6 +436,7 @@ impl AudioSource for Source {
 struct ObservedDevices {
     gate: Option<Gate>,
     devices: ScriptedDevices,
+    permission: Permission,
 }
 
 impl DeviceList for ObservedDevices {
@@ -438,6 +446,10 @@ impl DeviceList for ObservedDevices {
             gate.wait(&CancelToken::new());
         }
         self.devices.list()
+    }
+
+    fn permission(&self) -> Permission {
+        self.permission
     }
 }
 
@@ -494,6 +506,11 @@ impl Engine for ObservedEngine {
         observe(&format!("load {}", path.display()));
         self.gpu.find(&self.gpus)?;
         Ok(Box::new(ObservedModel(self.engine.load(path)?)))
+    }
+
+    fn device(&self) -> Result<String, LoadError> {
+        self.gpu.find(&self.gpus)?;
+        self.engine.device()
     }
 }
 

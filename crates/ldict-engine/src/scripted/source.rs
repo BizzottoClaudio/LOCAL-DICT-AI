@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use ldict_proto::{DeviceInfo, InputDevice, SAMPLE_RATE_HZ};
+use ldict_proto::{DeviceInfo, InputDevice, Permission, SAMPLE_RATE_HZ};
 
 use super::Gate;
 use crate::{
@@ -131,6 +131,10 @@ impl Default for ScriptedDevices {
 impl DeviceList for ScriptedDevices {
     fn list(&self) -> Result<Vec<InputDevice>, ListError> {
         Ok(lock(&self.0).clone())
+    }
+
+    fn permission(&self) -> Permission {
+        Permission::Authorized
     }
 }
 

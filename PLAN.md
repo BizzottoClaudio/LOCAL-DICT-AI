@@ -100,7 +100,7 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
   - Su macOS avviano solo il lavoro installato: senza installazione exit 3 con il comando da eseguire. Con `LDICT_HOME` impostata exit 3, perché il daemon installato userebbe un'altra directory.
   - Se il daemon si chiude subito, exit 3 con il motivo, letto dal log, e il percorso del log.
   - Se più CLI lo avviano insieme ne resta uno solo, e lo usano tutte.
-- Permesso microfono: se lo stato è "non ancora deciso", `listen` esce con 5 e rimanda a `doctor`. Il prompt lo provoca il daemon su richiesta di `doctor`, mai la CLI.
+- Permesso microfono: se lo stato è "non ancora deciso", `listen` esce con 5 e rimanda a `doctor`. Il prompt lo provoca `doctor`, mai a nome del terminale: fa avviare da launchd il programma del bundle installato, come lavoro a sé, che chiede e basta. Il processo che chiede può non vedere la risposta, e il daemon nemmeno: `doctor` la legge da processi nuovi, avviati allo stesso modo, e se è un sì riavvia il daemon.
 - Aggiornamento: lo script di build ferma il daemon, sostituisce i file per rename e lo riavvia. `service restart` passa da launchctl o dal PID, non dal protocollo, così funziona anche contro un daemon vecchio.
 - Arresto su macOS: la CLI chiede a launchd di mandare SIGTERM, aspetta la fine del processo per 5 secondi, poi SIGKILL. Il lavoro resta caricato.
 - Arresto su Windows: la CLI scrive sulla pipe una riga fissa, fuori dal protocollo e uguale in ogni versione, e aspetta la fine del processo per 5 secondi; poi lo termina. Il PID lo dà il sistema, che sa chi ha creato la pipe, non un file; prima di chiedere o terminare si verifica che sia un `ldictd.exe` di questo utente.
@@ -128,7 +128,7 @@ ldict models list | pull <id> | rm <id> | default <id>  [--no-start]
 ldict service install | uninstall | start | stop | restart
 ldict config path
 ldict logs path
-ldict doctor
+ldict doctor [--format text|json]
 ```
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
@@ -146,6 +146,10 @@ ldict doctor
 - `models pull` riprende un download interrotto e verifica un modello già presente. Ctrl+C o la chiusura della connessione lo annullano; un client che non legge l'avanzamento no.
 - `models rm` toglie il modello dalla memoria, se serve, poi dal disco. È occupato se lo usa la sessione in corso o se è in corso un altro comando sullo stesso modello; se è in corso un caricamento, ne aspetta la fine.
 - `models default` accetta solo un modello scaricato, cambia la sola chiave `model` di `config.toml` e vale dalla sessione successiva, senza riavvio.
+- `doctor` controlla, in quest'ordine: versioni, daemon, avvio al login, configurazione, permesso del microfono, microfono, modello predefinito, GPU, percorsi. Ogni voce è `ok`, `warning`, `problem` o `unknown`, con il rimedio, e nessuna ne nasconde un'altra: ciò che il daemon non dice, perché è fermo, bloccato o di un'altra versione, lo dice `ldictd --examine`, eseguito per l'occasione. Non apre il microfono, non carica modelli, non avvia né riavvia il daemon, salvo dopo il consenso al microfono, e finisce sempre.
+  - Exit code: quello che darebbe `listen` per il primo `problem`; senza problemi, quello della prima voce `unknown` che potrebbe impedire di dettare; altrimenti 0, anche con `warning`. Un daemon fermo che `listen` può avviare è un `warning`.
+  - `--format json` scrive un oggetto `{"checks": [{"check", "status", "message", "remedy", "error_kind"}], "paths": {"configuration", "models", "log"}}`, con ogni voce una volta sola e nell'ordine detto. `message` e `remedy` sono per le persone e possono cambiare. La forma è documentata in `crates/ldict-proto/src/doctor.rs`.
+  - Su macOS il permesso si chiede solo in formato testo e con stdin, stdout e stderr su un terminale; altrimenti `doctor` dice come fare. Né testo dettato né termini del vocabolario compaiono mai.
 - `status` mostra id, PID del client ed età della sessione in corso, e il dispositivo su cui è caricato il modello (`model_device`).
 - L'output è sempre UTF-8 senza BOM, qualunque sia la code page della console.
 

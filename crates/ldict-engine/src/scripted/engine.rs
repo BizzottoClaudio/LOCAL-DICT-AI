@@ -191,6 +191,10 @@ impl Engine for ScriptedEngine {
             None => Ok(Box::new(ScriptedModel(self.shared.clone()))),
         }
     }
+
+    fn device(&self) -> Result<String, LoadError> {
+        Ok(self.shared.traits.device.clone())
+    }
 }
 
 struct ScriptedModel(Arc<Shared>);

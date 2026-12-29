@@ -158,6 +158,8 @@ Oltre alla keyword e a `ldict stop`:
 
 ## Se qualcosa non va
 
+Per primo `ldict doctor`: dice che cosa impedisce di dettare e come rimediare, senza cambiare nulla. Dà exit 0 se si può dettare.
+
 I log sono in `%LOCALAPPDATA%\ldict\logs`.
 
 | Sintomo | Rimedio |
@@ -171,7 +173,7 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 | Exit 3, `cannot start …` con `os error 225` | Microsoft Defender ha bloccato `ldictd.exe`: i dettagli sono in Sicurezza di Windows, Cronologia protezione. È successo durante i test del servizio, con `Behavior:Win32/Persistence.A!ml`: i programmi non sono firmati e si registrano per l'avvio al login. Se consentirlo lo decide chi usa il PC |
 | Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `ldict service restart` |
 | `service stop`: `is not the daemon of this user` | Un altro programma risponde al posto del daemon e non viene toccato: il messaggio dice quale |
-| Exit 5 | Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso. Se il microfono scelto non esiste o il suo nome è ambiguo, il messaggio elenca quelli collegati |
+| Exit 5 | `ldict doctor` dice quale di questi casi è. Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso. Se il microfono scelto non esiste o il suo nome è ambiguo, il messaggio elenca quelli collegati |
 | Exit 6 | Il messaggio dice se il modello non è scaricato, se non supporta la lingua o se la GPU di `config.toml` non esiste, con l'elenco di quelle disponibili |
 | Decodifiche di secondi, `status` dice `CPU` | La GPU non è utilizzabile o non ha memoria libera: chiudere ciò che la occupa, poi `ldict service restart` |
 | Dopo molti cambi di modello la memoria video non torna libera | Fino a circa 1,2 GB resta al processo: `ldict service restart` |

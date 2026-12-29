@@ -5,17 +5,19 @@
 //! | Module | Stability |
 //! |---|---|
 //! | [`devices`] | Public: printed verbatim by `ldict devices list --format json` |
+//! | [`doctor`] | Public: printed verbatim by `ldict doctor --format json` |
 //! | [`event`] | Public: printed verbatim by `ldict listen --format jsonl` |
 //! | [`exit`] | Public: the exit codes of `ldict` |
 //! | [`models`] | Public: printed verbatim by `ldict models` with `--format json` |
 //! | [`options`] | Public: the limits of the options |
-//! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`] |
+//! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`]; except [`StatusReport`], printed verbatim by `ldict status --format json` |
 //! | [`codec`] | Private, except that the version stays readable by every version |
 //!
 //! This crate is the base of the workspace. It performs no I/O.
 
 pub mod codec;
 pub mod devices;
+pub mod doctor;
 pub mod event;
 pub mod exit;
 pub mod message;
@@ -23,15 +25,18 @@ pub mod models;
 pub mod options;
 
 pub use devices::InputDevice;
+pub use doctor::{Check, CheckName, CheckStatus, Diagnosis, FilePaths, Permission};
 pub use event::{CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, SessionId, StopReason};
 pub use exit::ExitCode;
-pub use message::{ListenRequest, ModelState, Reply, Request, SessionStatus, StatusReport};
+pub use message::{
+    ListenRequest, ModelState, ProgramInfo, Reply, Request, SessionStatus, StatusReport,
+};
 pub use models::{ModelFile, ModelInfo, PullProgress};
 
 /// Version of the private protocol. Bump it on every incompatible change to
-/// [`message`], [`event`], [`models`] or [`devices`]; peers with different
+/// [`message`], [`event`], [`models`], [`devices`] or [`doctor`]; peers with different
 /// versions refuse to talk.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Sample rate of all audio in the workspace. Audio is always mono `f32`, so
 /// one sample is one unit of session time.
