@@ -472,7 +472,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-<<<<<<< HEAD
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -482,8 +481,6 @@ dependencies = [
 ]
 
 [[package]]
-=======
->>>>>>> origin/spec/08-daemon-e-cli
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -493,10 +490,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-<<<<<<< HEAD
  "memoffset",
-=======
->>>>>>> origin/spec/08-daemon-e-cli
 ]
 
 [[package]]
