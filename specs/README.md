@@ -27,4 +27,4 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 05 macchina a stati | Mac | 01 | integrata |
 | 06 codec e socket Unix | Mac | 01 | integrata |
 | 07 named pipe Windows | PC-HOME | 01 | integrata |
-| 08 daemon e CLI | Mac | 04, 05, 06 | in corso |
+| 08 daemon e CLI | Mac | 04, 05, 06 | integrata |

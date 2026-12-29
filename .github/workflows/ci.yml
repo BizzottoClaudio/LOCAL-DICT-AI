@@ -30,8 +30,13 @@ jobs:
       - run: cargo fmt --all --check
       - &clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The daemon as it is really built, without the scripted mode.
+      - &test-plain
+        run: cargo test --package ldictd --locked
+      - &clippy-scripted
+        run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted -- -D warnings
       - &test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --features ldictd/scripted
 
   # The repository is private and these minutes cost more, so they run only on
   # main and on request: `gh workflow run ci.yml --ref <branch>`.
@@ -52,4 +57,6 @@ jobs:
       - *checkout
       - *toolchain
       - *clippy
+      - *test-plain
+      - *clippy-scripted
       - *test

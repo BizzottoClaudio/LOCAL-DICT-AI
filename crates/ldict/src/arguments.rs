@@ -1,0 +1,196 @@
+//! The command line.
+
+use std::hash::{BuildHasher, RandomState};
+use std::num::NonZeroU64;
+use std::path;
+
+use clap::builder::NonEmptyStringValueParser;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use ldict_proto::{ListenRequest, SessionId};
+
+/// Local dictation: turns speech into text.
+#[derive(Debug, Parser)]
+#[command(name = "ldict", version)]
+pub struct Arguments {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Listen to the microphone and print what is said.
+    Listen(ListenArguments),
+    /// End the session in progress and let its `listen` print the text.
+    Stop {
+        /// Only if the session in progress is this one.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
+    /// End the session in progress and discard its text.
+    Cancel {
+        /// Only if the session in progress is this one.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
+    /// Show the session in progress and the state of the model.
+    Status {
+        #[arg(long, value_enum, default_value_t)]
+        format: StatusFormat,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ListenArguments {
+    /// End the session when this is said at the end of a sentence. Can be
+    /// repeated.
+    #[arg(long = "stop-keyword", value_name = "TEXT")]
+    stop_keywords: Vec<String>,
+    /// Id of the session, for `stop` and `cancel`. Generated if missing.
+    #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+    session_id: Option<String>,
+    /// GGUF file of the model, instead of the configured one.
+    #[arg(long, value_name = "PATH", value_parser = absolute)]
+    model: Option<String>,
+    /// Maximum duration of the session.
+    #[arg(long, value_name = "SECONDS", value_parser = milliseconds)]
+    timeout: Option<NonZeroU64>,
+    /// End the session if nobody starts speaking for this long.
+    #[arg(long, value_name = "SECONDS", value_parser = milliseconds)]
+    no_speech_timeout: Option<NonZeroU64>,
+    /// `text` prints the final text; `jsonl` prints one event per line, as it
+    /// happens.
+    #[arg(long, value_enum, default_value_t)]
+    pub format: ListenFormat,
+    /// Leave the stop keyword in the text.
+    #[arg(long)]
+    keep_keyword: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum ListenFormat {
+    #[default]
+    Text,
+    Jsonl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum StatusFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+impl From<ListenArguments> for ListenRequest {
+    fn from(arguments: ListenArguments) -> Self {
+        Self {
+            session_id: SessionId(arguments.session_id.unwrap_or_else(random_id)),
+            client_pid: std::process::id(),
+            stop_keywords: arguments.stop_keywords,
+            keep_keyword: arguments.keep_keyword,
+            model: arguments.model,
+            max_duration_ms: arguments.timeout,
+            no_speech_timeout_ms: arguments.no_speech_timeout,
+        }
+    }
+}
+
+/// Unique enough to tell a session from those of other applications.
+fn random_id() -> String {
+    // The keys of the hasher come from the random generator of the system.
+    let random = RandomState::new().hash_one(std::process::id());
+    format!("{random:016x}")
+}
+
+/// The daemon has another current directory.
+fn absolute(path: &str) -> Result<String, String> {
+    let path = path::absolute(path).map_err(|error| error.to_string())?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|path| format!("not valid Unicode: {}", path.display()))
+}
+
+/// Parses a number of seconds, possibly with decimals.
+fn milliseconds(seconds: &str) -> Result<NonZeroU64, String> {
+    seconds
+        .parse()
+        .ok()
+        .filter(|seconds: &f64| seconds.is_finite())
+        // The conversion saturates, and maps negative numbers to zero.
+        .and_then(|seconds| NonZeroU64::new((seconds * 1000.0).round() as u64))
+        .ok_or_else(|| "not a positive number of seconds".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn definition_is_consistent() {
+        Arguments::command().debug_assert();
+    }
+
+    fn listen(arguments: &[&str]) -> Result<ListenRequest, clap::Error> {
+        let arguments = [&["ldict", "listen"], arguments].concat();
+        match Arguments::try_parse_from(arguments)?.command {
+            Command::Listen(arguments) => Ok(arguments.into()),
+            other => panic!("not a listen: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn options_of_listen_reach_the_request() {
+        let request = listen(&[
+            "--stop-keyword=fine dettatura",
+            "--stop-keyword=così è",
+            "--session-id=a1",
+            "--timeout=90",
+            "--no-speech-timeout=2.5",
+            "--keep-keyword",
+        ])
+        .unwrap();
+        assert_eq!(request.stop_keywords, ["fine dettatura", "così è"]);
+        assert_eq!(request.session_id.0, "a1");
+        assert_eq!(request.client_pid, std::process::id());
+        assert_eq!(request.max_duration_ms, NonZeroU64::new(90_000));
+        assert_eq!(request.no_speech_timeout_ms, NonZeroU64::new(2_500));
+        assert!(request.keep_keyword);
+        assert_eq!(request.model, None);
+    }
+
+    #[test]
+    fn generated_session_ids_differ() {
+        let id = || listen(&[]).unwrap().session_id;
+        assert_ne!(id(), id());
+    }
+
+    #[test]
+    fn relative_model_path_resolved_by_cli() {
+        let request = listen(&["--model", "models/a.gguf"]).unwrap();
+        let expected = std::env::current_dir().unwrap().join("models/a.gguf");
+        assert_eq!(
+            path::Path::new(&request.model.unwrap()),
+            path::absolute(expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn meaningless_values_are_usage_errors() {
+        for argument in [
+            "--timeout=0",
+            "--timeout=0.0001",
+            "--timeout=-1",
+            "--timeout=inf",
+            "--timeout=nan",
+            "--timeout=soon",
+            "--no-speech-timeout=0",
+            "--session-id=",
+            "--model=",
+            "--format=json",
+        ] {
+            let error = listen(&[argument]).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{argument}");
+        }
+    }
+}

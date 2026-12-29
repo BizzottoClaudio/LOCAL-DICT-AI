@@ -1,0 +1,12 @@
+//! The real `ldictd` and `ldict`, over the real transport, with scripted
+//! microphone, engine and clock. "Livello 2" of `TEST-PLAN.md`: the tests have
+//! the names used there.
+//!
+//! Needs both programs and the scripted mode:
+//! `cargo test --workspace --features ldictd/scripted`.
+
+mod faults;
+mod lifecycle;
+mod output;
+mod sessions;
+mod support;

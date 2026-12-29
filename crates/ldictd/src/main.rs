@@ -6,6 +6,99 @@
 // No console window: the daemon runs in the background.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-fn main() {
-    todo!("daemon")
+mod absent;
+mod config;
+mod daemon;
+mod logging;
+#[cfg(feature = "scripted")]
+mod scripted;
+
+use std::error::Error;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ldict_engine::{DecodeOptions, SystemClock};
+use ldict_ipc::paths::Paths;
+use ldict_ipc::{NativeTransport, Transport};
+
+use config::Config;
+use daemon::{Backends, Daemon, Settings};
+
+/// How long a client can take to read a message before its session is cancelled.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            log::error!("{error}");
+            // `eprintln` panics if nobody can read it.
+            let _ = writeln!(io::stderr(), "ldictd: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let paths = Paths::from_env()?;
+    logging::start(&paths.logs)?;
+    log::info!(
+        "ldictd {} starting, process {}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    );
+    let config = Config::load(&paths.config)?;
+
+    let mut arguments = std::env::args_os().skip(1);
+    #[cfg(feature = "scripted")]
+    let (backends, write_timeout, console) = scripted::load(&mut arguments)?;
+    #[cfg(not(feature = "scripted"))]
+    let (backends, write_timeout) = (backends(), WRITE_TIMEOUT);
+    if let Some(argument) = arguments.next() {
+        return Err(format!("unexpected argument: {}", argument.display()).into());
+    }
+
+    let settings = Settings {
+        session: config.session(),
+        segmenter: config.segmenter(backends.vad.frame_samples()),
+        decode: DecodeOptions {
+            language: Some(config.language),
+        },
+        model: config.model,
+        config_file: paths.config,
+        write_timeout,
+    };
+    let transport = NativeTransport::new(&paths.data);
+    let listener = transport.bind()?;
+    log::info!("listening");
+
+    let daemon = Daemon::new(backends, settings);
+    let shutdown = daemon.shutdown_handle();
+    // SIGINT, SIGTERM and SIGHUP; on Windows the events of a console, if the
+    // daemon has one. Being told about the end of the Windows session would
+    // take a window, hence unsafe code.
+    ctrlc::set_handler(move || shutdown.shut_down())?;
+    #[cfg(feature = "scripted")]
+    if let Some(console) = console {
+        console.start(daemon.shutdown_handle());
+    }
+
+    daemon.run(listener, || {
+        // Fails if the listener is gone, which is just as good.
+        let _ = transport.connect(Duration::from_millis(100));
+    })?;
+    log::info!("stopped");
+    Ok(())
+}
+
+/// The real ones, as far as this build has them.
+fn backends() -> Backends {
+    Backends {
+        source: Box::new(absent::NoMicrophone),
+        vad: Box::new(absent::NoVad),
+        engine: Box::new(absent::NoEngine),
+        clock: Arc::new(SystemClock::new()),
+    }
 }
