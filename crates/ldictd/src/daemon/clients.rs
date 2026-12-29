@@ -148,9 +148,9 @@ pub fn write(
     writer.shutdown();
 }
 
-/// Writes a whole message within the timeout, if any. Limiting the single writes would
-/// not be enough: a client that reads a few bytes now and then could make a
-/// message last forever.
+/// Writes a whole message within the timeout, if any. Limiting the single
+/// writes would not be enough: a client that reads a few bytes now and then
+/// could make a message last forever.
 fn write_all(
     writer: &mut dyn ConnectionWriter,
     mut bytes: &[u8],
