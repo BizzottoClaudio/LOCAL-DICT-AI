@@ -35,9 +35,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -297,7 +297,8 @@ struct Control {
 struct Unchecked {
     client: ClientId,
     model: PathBuf,
-    data: Arc<RunData>,
+    /// Weak, so as not to keep the audio of a session that is over.
+    data: Weak<RunData>,
 }
 
 impl Control {
@@ -539,13 +540,15 @@ impl Control {
     }
 
     /// Compares the options of the session that was waiting for this model
-    /// with what the model supports. The session may be over: then nobody
-    /// receives the answers.
+    /// with what the model supports, unless the session is over.
     fn check_waiting_session(&mut self, model: &LoadedModel) {
         let waiting = self
             .unchecked
             .take_if(|waiting| waiting.model == model.path);
         let Some(Unchecked { client, data, .. }) = waiting else {
+            return;
+        };
+        let Some(data) = data.upgrade() else {
             return;
         };
         if let Err(refusal) = require_language(&model.traits, data.options()) {
@@ -644,17 +647,17 @@ impl Control {
         if let Some(run) = started {
             log::info!("run {}: {description}", run.0);
             let data = Arc::new(data);
-            self.runs.insert(run, data.clone());
             match traits {
                 Some(traits) => self.warn_about_vocabulary(client, &traits, data.options()),
                 None => {
                     self.unchecked = Some(Unchecked {
                         client,
                         model,
-                        data,
+                        data: Arc::downgrade(&data),
                     });
                 }
             }
+            self.runs.insert(run, data);
         }
         self.execute(effects);
     }

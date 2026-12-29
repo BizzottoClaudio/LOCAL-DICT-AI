@@ -4,8 +4,9 @@
 //! The file is a [`Script`] in JSON. The daemon stays in the foreground and:
 //!
 //! - writes to stdout one line for each thing worth observing: `listening`,
-//!   `opened`, `closed`, `load <path>`, `decode <language> <samples>`
-//!   followed by the terms of the vocabulary separated by `|`, `unload`. Loads and decodes are reported when they start;
+//!   `opened`, `closed`, `load <path>`, `decode <language> <samples> <terms>`
+//!   with the vocabulary separated by `|`, `unload`. Loads and decodes are
+//!   reported when they start;
 //! - reads commands from stdin, one per line: `open <gate>`,
 //!   `advance <milliseconds>` for the clock, which is otherwise still. The end
 //!   of stdin asks for a shutdown, so a test that dies does not leave daemons
