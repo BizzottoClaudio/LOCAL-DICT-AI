@@ -23,6 +23,7 @@ use serde::{Deserialize, Deserializer};
 /// gpu = "NVIDIA GeForce RTX 5070"
 /// silence_ms = 600
 /// max_duration_s = 300
+/// idle_unload_s = 3600
 /// ```
 // Unknown keys are refused: a typo must not silently mean the default.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -48,6 +49,9 @@ pub struct Config {
     pub silence_ms: Option<u32>,
     /// Maximum duration of the sessions that do not choose one.
     pub max_duration_s: Option<NonZeroU32>,
+    /// How long the model stays in memory without sessions. Zero keeps it there
+    /// forever.
+    pub idle_unload_s: Option<u32>,
 }
 
 impl Default for Config {
@@ -60,6 +64,7 @@ impl Default for Config {
             gpu: None,
             silence_ms: None,
             max_duration_s: None,
+            idle_unload_s: None,
         }
     }
 }
@@ -170,13 +175,14 @@ impl Config {
     /// The settings of the state machine.
     pub fn session(&self) -> SessionConfig {
         let defaults = SessionConfig::default();
+        let seconds = |seconds: u32| Duration::from_secs(seconds.into());
         SessionConfig {
             default_max_duration: self
                 .max_duration_s
-                .map_or(defaults.default_max_duration, |seconds| {
-                    Duration::from_secs(seconds.get().into())
-                }),
-            ..defaults
+                .map_or(defaults.default_max_duration, |max| seconds(max.get())),
+            idle_unload_after: self
+                .idle_unload_s
+                .map_or(defaults.idle_unload_after, |after| Some(seconds(after))),
         }
     }
 }
@@ -382,6 +388,7 @@ mod tests {
         };
         let config = Config::parse(&format!(
             "model = '{model}'\nlanguage = 'en'\nsilence_ms = 700\nmax_duration_s = 60\n\
+             idle_unload_s = 90\n\
              vocabulary = ['pull request', 'Rust']\ngpu = 'Radeon'\ndevice = 'Cuffie'"
         ))
         .unwrap();
@@ -393,8 +400,11 @@ mod tests {
         assert_eq!(config.gpu(), Gpu::Named("Radeon".into()));
         assert_eq!(config.segmenter(512).silence_ms, 700);
         assert_eq!(
-            config.session().default_max_duration,
-            Duration::from_secs(60)
+            config.session(),
+            SessionConfig {
+                default_max_duration: Duration::from_secs(60),
+                idle_unload_after: Some(Duration::from_secs(90)),
+            }
         );
     }
 
@@ -407,6 +417,8 @@ mod tests {
             ("silence_ms = 30000", "silence_ms"),
             ("max_duration_s = 0", "max_duration_s"),
             ("max_duration_s = -1", "max_duration_s"),
+            ("idle_unload_s = -1", "idle_unload_s"),
+            ("idle_unload_s = 'never'", "idle_unload_s"),
             ("model = 'relative.gguf'", "model"),
             ("language = ''", "language"),
             ("language = 'italiano'", "language"),

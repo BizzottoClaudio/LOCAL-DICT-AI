@@ -14,7 +14,7 @@
 //!   idle ───────────────────────> listening ── stop, max duration, audio fault
 //!    ^                               │                    │
 //!    │   cancel, client gone,        │                    v
-//!    │   keyword, no speech,         │                draining: capture closed,
+//!    │   keyword, no speech, silence,│                draining: capture closed,
 //!    │   open/load/decode failure    │                segments still to decode
 //!    │                               │                    │
 //!    └────────── End, Release <──────┴────────────────────┘
@@ -43,15 +43,21 @@
 //! Session timeouts are measured in captured samples, reported by
 //! [`Input::AudioAdvanced`], never by a clock.
 //!
-//! The no-speech timeout is disarmed only by a segment with text. When it
-//! expires while a segment is open or waiting to be decoded, the decision
-//! waits for that text. If the maximum duration is reached meanwhile, the
-//! session drains and the reason is no speech if there was no text after all,
-//! the maximum duration otherwise. A stop or an audio fault that comes
-//! meanwhile is reported as such.
+//! Only a segment with text is speech: anything else is noise. Until there is
+//! one the no-speech timeout counts, from the start of the capture; from then
+//! on the silence timeout does, from the end of the last speech, however much
+//! noise follows. So at most one of the two is running.
 //!
-//! If both timeouts expire in the same block of audio, the shorter one counts,
-//! and the no-speech timeout if they are equal.
+//! When it expires while a segment is open or waiting to be decoded, the
+//! decision waits for that text, which can be more speech or the keyword. For
+//! this reason a silence timeout shorter than the pause that closes a segment
+//! lasts as long as the pause. If the maximum duration is reached meanwhile,
+//! the session drains and the reason is the timeout that had expired, if the
+//! text confirms it, the maximum duration otherwise. A stop or an audio fault
+//! that comes meanwhile is reported as such.
+//!
+//! If the maximum duration is reached in the same block of audio as one of the
+//! other two, the earlier one counts, and the other one if they are equal.
 //!
 //! # Late inputs
 //!
@@ -105,7 +111,7 @@ use ldict_proto::{
     CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, ModelState, SessionId, StopReason,
 };
 
-use run::{Run, RunModel};
+use run::{ClosedSegment, Run, RunModel};
 
 /// A connection to a client, numbered by the daemon and never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -165,6 +171,9 @@ pub struct Listen {
     pub max_duration: Option<Duration>,
     /// `None` disables the check.
     pub no_speech_timeout: Option<Duration>,
+    /// How long the silence after some speech can last. `None` disables the
+    /// check.
+    pub silence_timeout: Option<Duration>,
 }
 
 /// Something that happened.
@@ -238,6 +247,9 @@ pub enum Input {
         close_reason: CloseReason,
         /// Silence before it, copied into the event.
         gap_ms: u64,
+        /// Where its speech ends, in samples captured since the start of the
+        /// run.
+        speech_end: u64,
     },
     /// Capture ended after [`Effect::StopCapture`]: no more audio will be
     /// used, although the device may still be closing. Sent after the last
@@ -537,9 +549,16 @@ impl Machine {
                 segment,
                 close_reason,
                 gap_ms,
+                speech_end,
             } => {
                 if let Some(run) = self.current(run) {
-                    run.segment_closed(segment, close_reason, gap_ms, fx);
+                    let segment = ClosedSegment {
+                        id: segment,
+                        close_reason,
+                        gap_ms,
+                        speech_end,
+                    };
+                    run.segment_closed(segment, fx);
                 }
             }
             Input::AudioClosed { run } => self.advance(run, fx, |run, _| {

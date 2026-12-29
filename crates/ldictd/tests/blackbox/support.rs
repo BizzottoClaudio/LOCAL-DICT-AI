@@ -122,13 +122,36 @@ impl Stream {
 static PIPES: RwLock<()> = RwLock::new(());
 
 /// The standard streams of a process to be started.
-pub struct Pipes([(PipeReader, PipeWriter); 3]);
+pub struct Pipes {
+    stdin: Stdio,
+    /// The other end of `stdin`, if it is ours.
+    input: Option<PipeWriter>,
+    /// Stdout and stderr.
+    outputs: [(PipeReader, PipeWriter); 2],
+}
 
 impl Pipes {
     pub fn new() -> Self {
-        let _guard = PIPES.write().unwrap();
-        Self([(); 3].map(|()| pipe().unwrap()))
+        let (stdin, input) = new_pipe();
+        Self {
+            input: Some(input),
+            ..Self::with_stdin(stdin)
+        }
     }
+
+    /// With this stdin instead of a pipe that stays open.
+    pub fn with_stdin(stdin: impl Into<Stdio>) -> Self {
+        Self {
+            stdin: stdin.into(),
+            input: None,
+            outputs: [new_pipe(), new_pipe()],
+        }
+    }
+}
+
+pub fn new_pipe() -> (PipeReader, PipeWriter) {
+    let _guard = PIPES.write().unwrap();
+    pipe().unwrap()
 }
 
 /// Starts a process on its own, without pipes.
@@ -142,7 +165,8 @@ pub fn start(command: &mut Command) -> Child {
 /// A process with all its output collected. Killed when dropped.
 pub struct Process {
     child: Child,
-    stdin: Option<PipeWriter>,
+    /// Closed when dropped, unless the process was given another one.
+    pub stdin: Option<PipeWriter>,
     pub stdout: Stream,
     pub stderr: Stream,
 }
@@ -172,7 +196,11 @@ impl Process {
     }
 
     fn spawn_unread_with(command: &mut Command, pipes: Pipes) -> (Self, PipeReader) {
-        let Pipes([(stdin, input), (output, stdout), (errors, stderr)]) = pipes;
+        let Pipes {
+            stdin,
+            input,
+            outputs: [(output, stdout), (errors, stderr)],
+        } = pipes;
         let child = start(command.stdin(stdin).stdout(stdout).stderr(stderr));
         // The command still owns the ends of the process.
         command
@@ -181,7 +209,7 @@ impl Process {
             .stderr(Stdio::null());
         let process = Self {
             child,
-            stdin: Some(input),
+            stdin: input,
             stdout: Stream::collect(std::io::empty()),
             stderr: Stream::collect(errors),
         };
@@ -412,9 +440,11 @@ impl Daemon {
         self.wait("devices", before + 1);
     }
 
-    /// Moves the clock.
+    /// Moves the clock. The timers that expire have fired when it returns.
     pub fn advance(&mut self, duration: Duration) {
+        let before = self.count("advanced");
         self.command(&format!("advance {}", duration.as_millis()));
+        self.wait("advanced", before + 1);
     }
 
     /// Asks for an orderly shutdown and waits for it.

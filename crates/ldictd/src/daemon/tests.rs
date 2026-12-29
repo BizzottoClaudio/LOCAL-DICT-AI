@@ -180,6 +180,7 @@ fn listen_request() -> ListenRequest {
         vocabulary: Vec::new(),
         max_duration_ms: None,
         no_speech_timeout_ms: None,
+        silence_timeout_ms: None,
     }
 }
 
@@ -339,6 +340,54 @@ fn idle_model_is_unloaded_by_the_clock() {
     daemon.clock.advance(Duration::from_secs(1));
     assert_eq!(daemon.status().model, ModelState::Unloaded);
     eventually(|| log.calls().last() == Some(&EngineCall::Unload));
+    daemon.stop();
+}
+
+#[test]
+fn session_that_starts_as_the_model_expires_loads_it_again() {
+    let engine = ScriptedEngine::new([
+        DecodeStep::text("fine dettatura"),
+        DecodeStep::text("Di nuovo. Fine dettatura."),
+    ]);
+    let (daemon, _, log) = Running::dictating(engine, &[]);
+    daemon.listen().end();
+    daemon.status();
+    daemon.clock.advance(Duration::from_secs(60 * 60));
+    // The engine may not have unloaded it yet.
+    let (end, code) = daemon.listen().end();
+    assert_eq!((&*end.text, code), ("Di nuovo.", ExitCode::Success));
+    let mut calls = log.calls();
+    calls.retain(|call| !matches!(call, EngineCall::Transcribe { .. }));
+    assert_eq!(
+        calls,
+        [
+            EngineCall::Load(MODEL.into()),
+            EngineCall::Unload,
+            EngineCall::Load(MODEL.into()),
+        ]
+    );
+    daemon.stop();
+}
+
+#[test]
+fn idle_time_starts_when_a_load_without_a_session_ends() {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+    let gate = Gate::new();
+    let engine = ScriptedEngine::new([]).with_loads([LoadStep::succeed().after(&gate)]);
+    let (daemon, _, _) = Running::dictating(engine, &[]);
+    let session = daemon.listen();
+    daemon.status();
+    daemon.cancel();
+    assert_eq!(session.end().1, ExitCode::Cancelled);
+    daemon.clock.advance(10 * HOUR);
+    assert_eq!(daemon.status().model, ModelState::Loading);
+
+    gate.open();
+    eventually(|| daemon.status().model == ModelState::Loaded);
+    daemon.clock.advance(HOUR - Duration::from_secs(1));
+    assert_eq!(daemon.status().model, ModelState::Loaded);
+    daemon.clock.advance(Duration::from_secs(1));
+    assert_eq!(daemon.status().model, ModelState::Unloaded);
     daemon.stop();
 }
 

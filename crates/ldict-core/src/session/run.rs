@@ -19,8 +19,10 @@ pub(super) struct Run {
     pub(super) info: ActiveSession,
     pub(super) model: RunModel,
     pub(super) model_path: PathBuf,
-    max_duration: Duration,
-    no_speech_timeout: Option<Duration>,
+    // In samples.
+    max_duration: u64,
+    no_speech_timeout: Option<u64>,
+    silence_timeout: Option<u64>,
     pub(super) phase: Phase,
     /// `Ready` was sent.
     pub(super) ready: bool,
@@ -31,6 +33,9 @@ pub(super) struct Run {
     pub(super) undecoded: Vec<ClosedSegment>,
     /// The emitted segments, joined.
     pub(super) text: String,
+    /// Where the speech of the last emitted segment ends, in samples. `None`
+    /// until there is one.
+    speech_end: Option<u64>,
 }
 
 /// The model of a session. If it is lost, the session is over.
@@ -57,9 +62,11 @@ pub(super) enum Phase {
 
 #[derive(Debug)]
 pub(super) struct ClosedSegment {
-    id: SegmentId,
-    close_reason: CloseReason,
-    gap_ms: u64,
+    pub(super) id: SegmentId,
+    pub(super) close_reason: CloseReason,
+    pub(super) gap_ms: u64,
+    /// In samples.
+    pub(super) speech_end: u64,
 }
 
 impl Run {
@@ -69,7 +76,6 @@ impl Run {
         model: RunModel,
         default_max_duration: Duration,
     ) -> Self {
-        let max_duration = listen.max_duration.unwrap_or(default_max_duration);
         Self {
             id,
             client: listen.client,
@@ -80,12 +86,9 @@ impl Run {
             },
             model,
             model_path: listen.model,
-            max_duration,
-            // A later one could only expire in the same block of audio as the
-            // maximum duration, which comes first.
-            no_speech_timeout: listen
-                .no_speech_timeout
-                .filter(|timeout| *timeout <= max_duration),
+            max_duration: samples(listen.max_duration.unwrap_or(default_max_duration)),
+            no_speech_timeout: listen.no_speech_timeout.map(samples),
+            silence_timeout: listen.silence_timeout.map(samples),
             phase: Phase::Listening {
                 captured_samples: 0,
                 speaking: false,
@@ -94,6 +97,7 @@ impl Run {
             last_closed: None,
             undecoded: Vec::new(),
             text: String::new(),
+            speech_end: None,
         }
     }
 
@@ -160,7 +164,7 @@ impl Run {
             let captured = samples.max(*captured_samples);
             *captured_samples = captured;
             self.settle()?;
-            if lasts(captured, self.max_duration) {
+            if captured >= self.max_duration {
                 self.stop(StopReason::Timeout, fx);
             }
         }
@@ -173,25 +177,14 @@ impl Run {
         }
     }
 
-    pub(super) fn segment_closed(
-        &mut self,
-        id: SegmentId,
-        close_reason: CloseReason,
-        gap_ms: u64,
-        fx: &mut Vec<Effect>,
-    ) {
-        if self.last_closed >= Some(id.0) {
+    pub(super) fn segment_closed(&mut self, segment: ClosedSegment, fx: &mut Vec<Effect>) {
+        if self.last_closed >= Some(segment.id.0) {
             return;
         }
-        self.last_closed = Some(id.0);
+        self.last_closed = Some(segment.id.0);
         if let Phase::Listening { speaking, .. } = &mut self.phase {
             *speaking = false;
         }
-        let segment = ClosedSegment {
-            id,
-            close_reason,
-            gap_ms,
-        };
         if let RunModel::Loaded(_) = self.model {
             fx.push(self.decode(&segment));
         }
@@ -230,6 +223,7 @@ impl Run {
                 self.text.push(' ');
             }
             self.text.push_str(text);
+            self.speech_end = Some(segment.speech_end);
             let event = ListenEvent::Segment {
                 text: text.into(),
                 close_reason: segment.close_reason,
@@ -244,7 +238,7 @@ impl Run {
     }
 
     /// Ends the session if it was only waiting for what has just arrived: the
-    /// last segment while draining, the lack of speech while listening.
+    /// last segment while draining, the lack of more speech while listening.
     fn settle(&self) -> Flow {
         if !self.undecoded.is_empty() {
             return Flow::Continue(());
@@ -253,26 +247,33 @@ impl Run {
             Phase::Listening {
                 captured_samples,
                 speaking: false,
-            } if self.text.is_empty()
-                && self
-                    .no_speech_timeout
-                    .is_some_and(|timeout| lasts(*captured_samples, timeout)) =>
-            {
-                Flow::Break(StopReason::NoSpeech)
-            }
+            } => self
+                .expired(*captured_samples)
+                .map_or(Flow::Continue(()), Flow::Break),
             Phase::Draining {
                 reason,
                 capture_closed: true,
             } => Flow::Break(match reason {
-                // The no-speech timeout is not longer than the maximum
-                // duration: it had expired too, and was waiting for a text.
-                StopReason::Timeout if self.text.is_empty() && self.no_speech_timeout.is_some() => {
-                    StopReason::NoSpeech
-                }
+                // Another timeout may have expired before, and be waiting for
+                // a text.
+                StopReason::Timeout => self
+                    .expired(self.max_duration)
+                    .unwrap_or(StopReason::Timeout),
                 reason => reason.clone(),
             }),
             _ => Flow::Continue(()),
         }
+    }
+
+    /// The timeout, other than the maximum duration and not later than it, that
+    /// has expired after this much audio if no more speech is found in it.
+    fn expired(&self, captured: u64) -> Option<StopReason> {
+        let (start, timeout, reason) = match self.speech_end {
+            None => (0, self.no_speech_timeout, StopReason::NoSpeech),
+            Some(end) => (end, self.silence_timeout, StopReason::Silence),
+        };
+        let deadline = start.saturating_add(timeout?);
+        (deadline <= captured.min(self.max_duration)).then_some(reason)
     }
 
     fn decode(&self, segment: &ClosedSegment) -> Effect {
@@ -291,8 +292,10 @@ impl Run {
     }
 }
 
-/// Whether this much audio lasts at least `duration`.
-fn lasts(samples: u64, duration: Duration) -> bool {
-    u128::from(samples) * Duration::from_secs(1).as_nanos()
-        >= duration.as_nanos() * u128::from(SAMPLE_RATE_HZ)
+/// The least number of samples that lasts as long as `duration`.
+fn samples(duration: Duration) -> u64 {
+    (duration.as_nanos() * u128::from(SAMPLE_RATE_HZ))
+        .div_ceil(Duration::from_secs(1).as_nanos())
+        .try_into()
+        .unwrap_or(u64::MAX)
 }

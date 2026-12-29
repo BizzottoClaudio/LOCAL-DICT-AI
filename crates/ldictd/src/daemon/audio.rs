@@ -305,6 +305,7 @@ impl Recording {
             segment: id,
             close_reason: segment.close_reason,
             gap_ms: segment.gap_ms,
+            speech_end: segment.speech_end,
         });
         stored
     }

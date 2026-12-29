@@ -10,6 +10,7 @@
 //!   decodes are reported when they start;
 //! - reads commands from stdin, one per line: `open <gate>`,
 //!   `advance <milliseconds>` for the clock, which is otherwise still,
+//!   confirmed by the line `advanced` when the timers have fired,
 //!   `devices <JSON>` for those connected from now on, confirmed by the line
 //!   `devices`. The end
 //!   of stdin asks for a shutdown, so a test that dies does not leave daemons
@@ -297,9 +298,11 @@ impl Console {
     fn obey(&self, line: &str) {
         match line.split_once(' ') {
             Some(("open", name)) => self.gates.0[name].open(),
-            Some(("advance", ms)) => self
-                .clock
-                .advance(Duration::from_millis(ms.parse().expect("a number"))),
+            Some(("advance", ms)) => {
+                self.clock
+                    .advance(Duration::from_millis(ms.parse().expect("a number")));
+                observe("advanced");
+            }
             Some(("devices", list)) => {
                 let list = serde_json::from_str(list).expect("a list of devices");
                 self.devices.replace(list);

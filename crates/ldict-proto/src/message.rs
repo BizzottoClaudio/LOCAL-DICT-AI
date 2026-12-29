@@ -97,6 +97,9 @@ pub struct ListenRequest {
     /// End the session if nobody speaks for this long, in milliseconds of
     /// audio. Without a value the check is off.
     pub no_speech_timeout_ms: Option<NonZeroU64>,
+    /// End the session, with its text, after this much silence following some
+    /// speech, in milliseconds of audio. Without a value the check is off.
+    pub silence_timeout_ms: Option<NonZeroU64>,
 }
 
 /// An answer of the daemon.

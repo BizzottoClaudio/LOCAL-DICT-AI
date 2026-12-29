@@ -12,8 +12,15 @@ use crate::{diagnose, output_failed, print};
 
 pub fn run(arguments: ListenArguments) -> ExitCode {
     let (format, start) = (arguments.format, arguments.start.into());
+    let cancel_on_stdin_eof = arguments.cancel_on_stdin_eof;
     let request = ListenRequest::from(arguments);
-    let cancellation = match Cancellation::watch() {
+    let watched = Cancellation::watch().and_then(|cancellation| {
+        if cancel_on_stdin_eof {
+            cancellation.watch_stdin()?;
+        }
+        Ok(cancellation)
+    });
+    let cancellation = match watched {
         Ok(cancellation) => cancellation,
         Err(error) => {
             diagnose(error);

@@ -4,7 +4,7 @@
 //! A message is one line of UTF-8 JSON ending in `\n`:
 //!
 //! ```json
-//! {"v":4,"body":{"command":"status"}}
+//! {"v":5,"body":{"command":"status"}}
 //! ```
 //!
 //! `v` is the [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION) of the sender. It
@@ -259,11 +259,10 @@ mod tests {
             any::<bool>(),
             option::of(text()),
             vec(text(), 0..3),
-            duration(),
-            duration(),
+            [duration(), duration(), duration()],
         )
             .prop_map(
-                |(session_id, client_pid, stop_keywords, flag, model, terms, max, no_speech)| {
+                |(session_id, client_pid, stop_keywords, flag, model, terms, timeouts)| {
                     Request::Listen(ListenRequest {
                         session_id,
                         client_pid,
@@ -273,8 +272,9 @@ mod tests {
                         language: model.clone(),
                         model,
                         vocabulary: terms,
-                        max_duration_ms: max,
-                        no_speech_timeout_ms: no_speech,
+                        max_duration_ms: timeouts[0],
+                        no_speech_timeout_ms: timeouts[1],
+                        silence_timeout_ms: timeouts[2],
                     })
                 },
             );
@@ -443,7 +443,7 @@ mod tests {
     fn wire_form_is_the_documented_one() {
         assert_eq!(
             encode(&Request::Status),
-            b"{\"v\":4,\"body\":{\"command\":\"status\"}}\n"
+            b"{\"v\":5,\"body\":{\"command\":\"status\"}}\n"
         );
     }
 
@@ -525,8 +525,8 @@ mod tests {
             r#"{"v":-1,"body":{"command":"status"}}"#,
             r#"{"v":"1","body":{"command":"status"}}"#,
             r#"{"v":4294967296,"body":{"command":"status"}}"#,
-            r#"{"v":4}"#,
-            r#"{"v":4,"body":{"command":"status"}} {}"#,
+            r#"{"v":5}"#,
+            r#"{"v":5,"body":{"command":"status"}} {}"#,
         ] {
             let result = decode_line(line);
             assert!(
@@ -562,7 +562,7 @@ mod tests {
             .collect();
         lines.push(json!({ "v": SECRET }).to_string().into_bytes());
         lines.push(SECRET.into());
-        lines.push(format!(r#"{{"v":4,"body":"{SECRET}"#).into_bytes());
+        lines.push(format!(r#"{{"v":5,"body":"{SECRET}"#).into_bytes());
         lines.push([SECRET.as_bytes(), b"\xff"].concat());
 
         fn check<T: DeserializeOwned + fmt::Debug>(line: &[u8]) {

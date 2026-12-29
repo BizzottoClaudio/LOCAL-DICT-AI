@@ -159,6 +159,15 @@ pub struct ListenArguments {
     /// End the session if nobody starts speaking for this long.
     #[arg(long, value_name = "SECONDS", value_parser = milliseconds)]
     no_speech_timeout: Option<NonZeroU64>,
+    /// End the session, with its text, after this much silence following some
+    /// speech.
+    #[arg(long, value_name = "SECONDS", value_parser = milliseconds)]
+    silence_timeout: Option<NonZeroU64>,
+    /// Cancel the session when stdin is closed, for example because the
+    /// application that started this command is gone. What stdin contains is
+    /// discarded.
+    #[arg(long)]
+    pub cancel_on_stdin_eof: bool,
     /// `text` prints the final text; `jsonl` prints one event per line, as it
     /// happens.
     #[arg(long, value_enum, default_value_t)]
@@ -197,6 +206,7 @@ impl From<ListenArguments> for ListenRequest {
             vocabulary: arguments.vocabulary,
             max_duration_ms: arguments.timeout,
             no_speech_timeout_ms: arguments.no_speech_timeout,
+            silence_timeout_ms: arguments.silence_timeout,
         }
     }
 }
@@ -268,6 +278,7 @@ mod tests {
             "--session-id=a1",
             "--timeout=90",
             "--no-speech-timeout=2.5",
+            "--silence-timeout=1.5",
             "--keep-keyword",
             "--language=en",
             "--vocabulary=pull request",
@@ -280,6 +291,7 @@ mod tests {
         assert_eq!(request.client_pid, std::process::id());
         assert_eq!(request.max_duration_ms, NonZeroU64::new(90_000));
         assert_eq!(request.no_speech_timeout_ms, NonZeroU64::new(2_500));
+        assert_eq!(request.silence_timeout_ms, NonZeroU64::new(1_500));
         assert!(request.keep_keyword);
         assert_eq!(request.model, None);
         assert_eq!(request.device.as_deref(), Some("Microfono (USB)"));
@@ -324,6 +336,7 @@ mod tests {
             "--timeout=nan",
             "--timeout=soon",
             "--no-speech-timeout=0",
+            "--silence-timeout=0",
             "--session-id=",
             "--model=",
             "--device=",

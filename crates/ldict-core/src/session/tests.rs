@@ -29,6 +29,7 @@ fn listen_from(client: ClientId) -> Listen {
         model: MODEL.into(),
         max_duration: None,
         no_speech_timeout: None,
+        silence_timeout: None,
     }
 }
 
@@ -62,11 +63,17 @@ fn opened() -> Input {
 }
 
 fn closed(segment: u64) -> Input {
+    closed_at(segment, 0)
+}
+
+/// The speech of the segment ends at this sample.
+fn closed_at(segment: u64, speech_end: u64) -> Input {
     Input::SegmentClosed {
         run: RUN,
         segment: SegmentId(segment),
         close_reason: CloseReason::Silence,
         gap_ms: 100 + segment,
+        speech_end,
     }
 }
 
@@ -789,6 +796,167 @@ fn no_speech_expired_before_max_duration_is_the_reason_if_the_text_is_empty() {
     assert_eq!(machine.handle(audio_closed()), over("", StopReason::Stop));
 }
 
+fn silence_after(seconds: u64) -> Listen {
+    Listen {
+        silence_timeout: Some(Duration::from_secs(seconds)),
+        ..listen()
+    }
+}
+
+#[test]
+fn silence_timeout_counts_from_the_end_of_the_speech() {
+    let mut machine = listening(silence_after(2));
+    // Nobody has spoken yet.
+    assert_eq!(machine.handle(advanced(secs(10))), []);
+    machine.handle(opened());
+    machine.handle(closed_at(0, secs(11)));
+    machine.handle(decoded(0, "ciao", None));
+    assert_eq!(machine.handle(advanced(secs(13) - 1)), []);
+    let effects = machine.handle(advanced(secs(13)));
+    assert_eq!(effects, over("ciao", StopReason::Silence));
+    assert_eq!(the_end(&effects).exit_code(), ExitCode::Success);
+
+    // Without the option, silence ends nothing.
+    let mut machine = dictated(listen(), &["ciao"]);
+    assert_eq!(machine.handle(advanced(secs(299))), []);
+}
+
+#[test]
+fn noise_neither_starts_nor_restarts_the_silence_timeout() {
+    let mut machine = listening(silence_after(3));
+    machine.handle(closed_at(0, secs(1)));
+    machine.handle(decoded(0, "", None));
+    assert_eq!(machine.handle(advanced(secs(9))), []);
+
+    machine.handle(closed_at(1, secs(10)));
+    machine.handle(decoded(1, "ciao", None));
+    machine.handle(closed_at(2, secs(12)));
+    machine.handle(decoded(2, "", None));
+    assert_eq!(machine.handle(advanced(secs(13) - 1)), []);
+    assert_eq!(
+        machine.handle(advanced(secs(13))),
+        over("ciao", StopReason::Silence)
+    );
+}
+
+#[test]
+fn silence_decision_waits_for_the_text_of_a_segment_in_progress() {
+    let waiting = || {
+        let mut machine = listening(silence_after(2));
+        machine.handle(closed_at(0, secs(1)));
+        machine.handle(decoded(0, "ciao", None));
+        machine.handle(opened());
+        assert_eq!(machine.handle(advanced(secs(3))), []);
+        assert_eq!(machine.handle(closed_at(1, secs(4))), [decode(1)]);
+        assert_eq!(machine.handle(advanced(secs(5))), []);
+        machine
+    };
+    // Noise: the silence was over long ago.
+    assert_eq!(
+        waiting().handle(decoded(1, "", None)),
+        over("ciao", StopReason::Silence)
+    );
+    assert_eq!(
+        waiting().handle(decoded(1, "", Some("fine"))),
+        over("ciao", keyword("fine"))
+    );
+
+    // More speech: the count starts again from its end.
+    let mut machine = waiting();
+    assert_eq!(
+        machine.handle(decoded(1, "mondo", None)),
+        [segment_sent(1, "mondo")]
+    );
+    assert_eq!(machine.handle(advanced(secs(6) - 1)), []);
+    assert_eq!(
+        machine.handle(advanced(secs(6))),
+        over("ciao mondo", StopReason::Silence)
+    );
+}
+
+#[test]
+fn silence_that_expired_before_the_text_came_ends_the_session_with_it() {
+    let mut machine = listening(silence_after(2));
+    machine.handle(closed_at(0, secs(1)));
+    assert_eq!(machine.handle(advanced(secs(9))), []);
+    let effects = machine.handle(decoded(0, "ciao", None));
+    assert_eq!(effects[0], segment_sent(0, "ciao"));
+    assert_eq!(effects[1..], over("ciao", StopReason::Silence));
+}
+
+#[test]
+fn stop_cancel_and_faults_win_over_a_silence_still_to_be_decided() {
+    let waiting = || {
+        let mut machine = listening(silence_after(2));
+        machine.handle(closed_at(0, secs(1)));
+        machine.handle(advanced(secs(5)));
+        machine
+    };
+    let fault = error(ErrorKind::AudioFault, "device lost".into());
+    for (cause, reason) in [(stop(None), StopReason::Stop), (audio_failed(), fault)] {
+        let mut machine = waiting();
+        machine.handle(cause);
+        machine.handle(audio_closed());
+        assert_eq!(
+            machine.handle(decoded(0, "ciao", None))[1..],
+            over("ciao", reason)
+        );
+    }
+    let effects = waiting().handle(cancel(None));
+    assert_eq!(failure(&effects), (ErrorKind::Cancelled, ""));
+}
+
+#[test]
+fn the_earlier_of_silence_and_max_duration_wins_in_the_same_block() {
+    let after_speech = |max| {
+        let mut machine = listening(Listen {
+            max_duration: Some(Duration::from_secs(max)),
+            ..silence_after(3)
+        });
+        machine.handle(closed_at(0, secs(2)));
+        machine.handle(decoded(0, "ciao", None));
+        machine
+    };
+    for max in [5, 6] {
+        assert_eq!(
+            after_speech(max).handle(advanced(secs(9))),
+            over("ciao", StopReason::Silence)
+        );
+    }
+    let mut machine = after_speech(4);
+    assert_eq!(machine.handle(advanced(secs(9))), [STOP_CAPTURE]);
+    assert_eq!(
+        machine.handle(audio_closed()),
+        over("ciao", StopReason::Timeout)
+    );
+}
+
+#[test]
+fn the_text_decides_which_of_the_three_timeouts_comes_first() {
+    let draining = |speech_end| {
+        let mut machine = listening(Listen {
+            max_duration: Some(Duration::from_secs(10)),
+            no_speech_timeout: Some(Duration::from_secs(5)),
+            ..silence_after(3)
+        });
+        machine.handle(closed_at(0, speech_end));
+        assert_eq!(machine.handle(advanced(secs(10))), [STOP_CAPTURE]);
+        assert_eq!(machine.handle(audio_closed()), []);
+        machine
+    };
+    for (speech_end, text, keyword_found, reason) in [
+        (4, "", None, StopReason::NoSpeech),
+        (4, "ciao", None, StopReason::Silence),
+        (7, "ciao", None, StopReason::Silence),
+        (8, "ciao", None, StopReason::Timeout),
+        (4, "ciao", Some("fine"), keyword("fine")),
+    ] {
+        let effects = draining(secs(speech_end)).handle(decoded(0, text, keyword_found));
+        assert_eq!(the_end(&effects).reason, reason, "{speech_end}, {text}");
+        assert_eq!(the_end(&effects).text, text);
+    }
+}
+
 #[test]
 fn noise_only_session_exits_1() {
     let mut machine = listening(listen());
@@ -941,6 +1109,7 @@ fn decode_failure_of_the_previous_session_ends_the_one_using_the_same_model() {
             segment: SegmentId(0),
             close_reason: CloseReason::Silence,
             gap_ms: 0,
+            speech_end: 0,
         });
         machine.handle(Input::SegmentDecoded {
             run,
@@ -1025,6 +1194,7 @@ fn idle_fire_during_listen_start_never_unloads_in_session() {
         segment: SegmentId(0),
         close_reason: CloseReason::Silence,
         gap_ms: 0,
+        speech_end: 0,
     };
     assert!(matches!(
         machine.handle(closed)[..],
