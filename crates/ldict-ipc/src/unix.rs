@@ -201,11 +201,11 @@ impl UnixTransport {
                 .truncate(false)
                 .mode(0o600),
         )?;
-        match lock.try_lock() {
-            Ok(()) => {}
+        let lock = match lock.try_lock() {
+            Ok(()) => Lock(lock),
             Err(TryLockError::WouldBlock) => return Err(BindError::AlreadyRunning),
             Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        };
         self.remove_orphan(&address)?;
 
         let listener = UnixListener::from(new_socket()?);
@@ -219,7 +219,7 @@ impl UnixTransport {
             user: current_user(),
             path: self.socket.clone(),
             file,
-            lock,
+            _lock: lock,
         })
     }
 }
@@ -268,7 +268,8 @@ struct SocketListener {
     path: PathBuf,
     /// The socket file created by this listener.
     file: (u64, u64),
-    lock: File,
+    /// Released when everything else is gone.
+    _lock: Lock,
 }
 
 impl Listener for SocketListener {
@@ -309,9 +310,17 @@ impl Drop for SocketListener {
         if file_id(&self.path).is_ok_and(|file| file == self.file) {
             let _ = fs::remove_file(&self.path);
         }
+    }
+}
+
+/// The lock file, locked by this value.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
         // Closing the file would not be enough if another thread is starting a
-        // process, which briefly holds a copy of it. Must come last.
-        let _ = self.lock.unlock();
+        // process, which briefly holds a copy of it.
+        let _ = self.0.unlock();
     }
 }
 

@@ -66,7 +66,7 @@ fn dropped_listener_frees_the_address_despite_a_copy_of_the_lock() {
     let home = tempfile::tempdir().unwrap();
     let transport = UnixTransport::new(home.path());
     let listener = transport.listen().unwrap();
-    let _copy = listener.lock.try_clone().unwrap();
+    let _copy = listener._lock.0.try_clone().unwrap();
     assert!(matches!(transport.bind(), Err(BindError::AlreadyRunning)));
     drop(listener);
     transport.bind().unwrap();
