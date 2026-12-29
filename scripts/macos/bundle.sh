@@ -1,7 +1,8 @@
 #!/bin/bash
-# Builds, signs, installs, updates and removes the daemon as an app bundle
-# started by launchd. Run without arguments for the commands. Never uses sudo,
-# the login keychain, trust settings or the privacy database.
+# Builds, signs, installs, updates and removes the daemon as an app bundle. The
+# launchd job that starts it belongs to `ldict service`. Run without arguments
+# for the commands. Never uses sudo, the login keychain, trust settings or the
+# privacy database.
 #
 # The reasons behind the signing are in docs/spikes/01-microfono-macos.md.
 set -euo pipefail
@@ -34,7 +35,8 @@ die() { echo "error: $*" >&2; exit 1; }
 loaded() { launchctl print "$DOMAIN/${1:-$LABEL}" >/dev/null 2>&1; }
 unloaded() { ! loaded "$@"; }
 stopped() { ! launchctl print "$DOMAIN/${1:-$LABEL}" 2>/dev/null | grep -q '^	pid = '; }
-answering() { env -u LDICT_HOME "$APP/Contents/MacOS/ldict" status >/dev/null 2>&1; }
+# service BUNDLE COMMAND: `ldict service` of that bundle.
+service() { env -u LDICT_HOME "$1/Contents/MacOS/ldict" service "$2"; }
 # "designated => ..." without its prefix, as codesign -R wants it.
 requirement() { codesign --display -r- "$1" 2>/dev/null | sed -n 's/^.*designated => //p'; }
 
@@ -133,29 +135,6 @@ EOF
     echo "built $BUILT"
 }
 
-# job LABEL OUTPUT [ARGUMENT]: the plist of a job that runs the daemon.
-job() {
-    local argument=
-    [ $# -lt 3 ] || argument="<string>$3</string>"
-    cat <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>$1</string>
-  <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/ldictd</string>$argument</array>
-  <key>AssociatedBundleIdentifiers</key><string>$LABEL</string>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-  <key>RunAtLoad</key><true/>
-  <!-- Default is 10: a restart right after a stop would wait that long. -->
-  <key>ThrottleInterval</key><integer>1</integer>
-  <!-- By default launchd limits CPU and I/O, and somebody is waiting. -->
-  <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$2</string>
-  <key>StandardErrorPath</key><string>$2</string>
-</dict></plist>
-EOF
-}
-
 # Copies next to the target first, so the swap itself is two renames.
 swap_bundle() {
     if [ -d "$APP" ]; then
@@ -176,43 +155,29 @@ unload() {
     wait_until 20 unloaded "$1" || die "launchd does not let go of $1"
 }
 
-stop() {
-    stopped || launchctl kill SIGTERM "$DOMAIN/$LABEL"
-    wait_until 20 stopped || die "the daemon does not stop"
-}
-
-check_answer() {
-    # The first start of a new executable can be slow.
-    wait_until 30 answering || die "the daemon does not answer, see $LOG_DIR"
-}
-
 cmd_install() {
     cmd_build
     unload "$LABEL"; swap_bundle
-    mkdir -p "$LOG_DIR" "$(dirname "$PLIST")"
-    job "$LABEL" "$LOG_DIR/launchd.log" > "$PLIST"
-    plutil -lint -s "$PLIST"
-    launchctl bootstrap "$DOMAIN" "$PLIST"
-    check_answer
+    service "$APP" install
     echo "installed; client: $APP/Contents/MacOS/ldict"
 }
 
 # As in PLAN.md: stop, swap by rename, restart. The job stays loaded.
 cmd_update() {
     loaded || die "not installed: run install"
-    job "$LABEL" "$LOG_DIR/launchd.log" | cmp -s - "$PLIST" || die "the job has changed: run install"
     cmd_build
-    stop; swap_bundle
-    launchctl kickstart "$DOMAIN/$LABEL"
-    check_answer
+    # The installed client may be too old to know how.
+    service "$BUILT" stop; swap_bundle
+    # Not `start`: a command may have started the old daemon in the meantime.
+    service "$APP" restart
+    # Does nothing, unless this version has a different job.
+    service "$APP" install
     echo "updated"
 }
 
 cmd_restart() {
     loaded || die "not installed: run install"
-    stop
-    launchctl kickstart "$DOMAIN/$LABEL"
-    check_answer
+    service "$APP" restart || die "if the installed version is older than this script, run update"
     echo "restarted"
 }
 
@@ -224,9 +189,13 @@ finished() { stopped "$1" && [ -n "$(exit_code "$1")" ]; }
 # argument, as launchd runs the daemon: from this shell macOS would attribute
 # the microphone to the terminal. What it prints goes to DIRECTORY/output.
 launch() {
-    [ -d "$APP" ] || die "not installed: run install"
+    [ -f "$PLIST" ] || die "not installed: run install"
     unload "$1"
-    job "$1" "$2/output" "$3" > "$2/job.plist"
+    cp "$PLIST" "$2/job.plist"
+    plutil -replace Label -string "$1" "$2/job.plist"
+    plutil -insert ProgramArguments.1 -string "$3" "$2/job.plist"
+    plutil -replace StandardOutPath -string "$2/output" "$2/job.plist"
+    plutil -replace StandardErrorPath -string "$2/output" "$2/job.plist"
     launchctl bootstrap "$DOMAIN" "$2/job.plist"
 }
 
