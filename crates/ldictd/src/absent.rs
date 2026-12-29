@@ -3,11 +3,14 @@
 
 use std::path::Path;
 
-use ldict_engine::{AudioSink, AudioSource, Capture, Engine, LoadError, Model, OpenError};
-use ldict_engine::{Vad, VadError};
+#[cfg(not(feature = "microphone"))]
+use ldict_engine::{AudioSink, AudioSource, Capture, OpenError};
+use ldict_engine::{Engine, LoadError, Model, Vad, VadError};
 
+#[cfg(not(feature = "microphone"))]
 pub struct NoMicrophone;
 
+#[cfg(not(feature = "microphone"))]
 impl AudioSource for NoMicrophone {
     fn open(&mut self, _sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
         Err(OpenError::Unavailable(

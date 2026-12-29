@@ -13,12 +13,20 @@ workspace = true
 # Real implementations, off by default so that test builds stay fast. The
 # dependencies are added with the versions chosen by spike 2.
 transcribe-cpp = []
-microphone = []
+microphone = ["dep:handy-recorder"]
+# Tests of `microphone` on a device without hardware.
+fake-microphone = ["microphone", "handy-recorder/test-backend"]
 
 [dependencies]
+# Young and on a fork of cpal: pinned, and hidden behind `AudioSource`.
+handy-recorder = { version = "=0.1.2", optional = true }
 hound.workspace = true
 ldict-proto.workspace = true
 thiserror.workspace = true
+
+[[test]]
+name = "microphone"
+required-features = ["microphone"]
 
 [target."cfg(unix)".dependencies]
 rustix = { workspace = true, features = ["time"] }

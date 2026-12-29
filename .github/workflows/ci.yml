@@ -60,3 +60,8 @@ jobs:
       - *test-plain
       - *clippy-scripted
       - *test
+      # The real microphone. It is not on Linux because it would need ALSA.
+      - run: cargo clippy --workspace --all-targets --locked --features ldictd/microphone,ldict-engine/fake-microphone -- -D warnings
+      - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone
+      # Says that it was skipped if the runner has no microphone.
+      - run: cargo test --package ldict-engine --test microphone --locked --features microphone -- --ignored
