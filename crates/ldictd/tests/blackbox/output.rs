@@ -4,7 +4,7 @@ use std::process::Command;
 
 use serde_json::json;
 
-use crate::support::{Daemon, Process, dictation, mute};
+use crate::support::{Daemon, Process, dictation, eventually, mute};
 
 const TEXT: &str = "perché è già più così, città 😀";
 
@@ -193,7 +193,9 @@ fn status_reports_the_session() {
     listen.event("model_ready");
     daemon.advance(std::time::Duration::from_millis(61_500));
     // The clock moves on another thread than the one that answers.
-    while daemon.home.status().session.unwrap().age_ms == 0 {}
+    eventually("the clock", || {
+        daemon.home.status().session.unwrap().age_ms > 0
+    });
     let pid = listen.id();
     status(&daemon).assert(
         0,
