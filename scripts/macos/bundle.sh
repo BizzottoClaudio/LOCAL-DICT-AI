@@ -220,18 +220,21 @@ cmd_restart() {
 exit_code() { launchctl print "$DOMAIN/$1" | sed -n 's/^	last exit code = \([0-9][0-9]*\).*/\1/p'; }
 finished() { stopped "$1" && [ -n "$(exit_code "$1")" ]; }
 
-# Runs the installed bundle with one argument, as launchd runs the daemon: from
-# this shell macOS would attribute the microphone to the terminal. Prints what
-# it prints and returns its exit code.
-in_bundle() {
-    local name=$LABEL.permission tmp code
+# launch LABEL DIRECTORY ARGUMENT: starts the installed bundle with one
+# argument, as launchd runs the daemon: from this shell macOS would attribute
+# the microphone to the terminal. What it prints goes to DIRECTORY/output.
+launch() {
     [ -d "$APP" ] || die "not installed: run install"
-    unload "$name"
+    unload "$1"
+    job "$1" "$2/output" "$3" > "$2/job.plist"
+    launchctl bootstrap "$DOMAIN" "$2/job.plist"
+}
+
+cmd_permission() {
+    local name=$LABEL.permission tmp code
     tmp=$(mktemp -d)
-    job "$name" "$tmp/output" "$1" > "$tmp/job.plist"
-    launchctl bootstrap "$DOMAIN" "$tmp/job.plist"
-    # More than the daemon waits for the user.
-    wait_until 150 finished "$name" || echo "no answer from the bundle" >&2
+    launch "$name" "$tmp" --microphone-permission
+    wait_until 30 finished "$name" || echo "no answer from the bundle" >&2
     code=$(exit_code "$name")
     unload "$name"
     cat "$tmp/output"
@@ -239,21 +242,35 @@ in_bundle() {
     return "${code:-1}"
 }
 
-cmd_permission() { in_bundle --microphone-permission; }
-
 cmd_authorize() {
-    if [ "$(cmd_permission)" = authorized ]; then echo "already authorized"; return; fi
-    echo "answer the request of macOS within two minutes"
-    if ! in_bundle --request-microphone; then
+    local name=$LABEL.request tmp state
+    state=$(cmd_permission)
+    if [ "$state" = "not determined" ]; then
+        echo "answer the request of macOS within two minutes"
+        tmp=$(mktemp -d)
+        launch "$name" "$tmp" --request-microphone
+        # The process that asks may never see the answer: new ones do.
+        while ! finished "$name"; do
+            state=$(cmd_permission)
+            [ "$state" = "not determined" ] || break
+            sleep 1
+        done
+        state=$(cmd_permission)
+        unload "$name"
+        [ "$state" != "not determined" ] || cat "$tmp/output" >&2
+        rm -rf "${tmp:?}"
+    fi
+    echo "$state"
+    if [ "$state" != authorized ]; then
         echo "if it was denied: System Settings > Privacy & Security > Microphone > LDict" >&2
         return 1
     fi
-    # So that no daemon goes on with what it knew before.
+    # Always: the daemon may have started before the answer.
     cmd_restart
 }
 
 cmd_uninstall() {
-    unload "$LABEL.permission"; unload "$LABEL"
+    unload "$LABEL.permission"; unload "$LABEL.request"; unload "$LABEL"
     rm -rf "${APP:?}" "${APP:?}.new" "${APP:?}.old" "${PLIST:?}" "${LOG_DIR:?}" "${DATA:?}/run"
     rmdir "$DATA" 2>/dev/null || true
     echo "removed agent, bundle, socket and logs"

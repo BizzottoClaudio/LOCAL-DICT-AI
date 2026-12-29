@@ -138,6 +138,9 @@ fn allowed(permission: Permission) -> Result<(), OpenError> {
 /// The system asks when a capture starts, so this opens the default device,
 /// which delivers silence until the user agrees, and throws the audio away.
 ///
+/// The answer may not be visible to this process, which then waits until the
+/// timeout: seen on macOS 26. A process started afterwards sees it.
+///
 /// # Errors
 ///
 /// Those of [`permission`], [`OpenError::PermissionNotDetermined`] meaning

@@ -20,7 +20,7 @@ Dalla radice del repo, in Terminale:
    scripts/macos/bundle.sh authorize
    ```
 
-   Atteso: `authorized`. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
+   Atteso: `authorized`, poi `restarted`. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
 
 3. **Scaricare il modello** (740 MB) e renderlo quello predefinito. Se il download si interrompe, lo stesso comando lo riprende. Non serve riavviare.
 
