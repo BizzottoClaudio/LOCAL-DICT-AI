@@ -1,0 +1,26 @@
+[package]
+name = "ldict-models"
+description = "Model catalog, local store and download"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Only for the free disk space, which std cannot tell. The lock is std's.
+fs4 = { version = "1.1", default-features = false }
+sha2 = "0.11"
+thiserror.workspace = true
+# Blocking, with its own TLS and root certificates: nothing to install.
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+proptest.workspace = true
+# The HTTPS server of the tests. Its certificate is made on the spot: none is
+# in the repository.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tempfile.workspace = true

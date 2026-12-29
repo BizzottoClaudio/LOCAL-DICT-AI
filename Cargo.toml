@@ -14,6 +14,7 @@ publish = false
 ldict-core = { path = "crates/ldict-core" }
 ldict-engine = { path = "crates/ldict-engine" }
 ldict-ipc = { path = "crates/ldict-ipc" }
+ldict-models = { path = "crates/ldict-models" }
 ldict-proto = { path = "crates/ldict-proto" }
 
 clap = { version = "4.6", features = ["derive"] }
