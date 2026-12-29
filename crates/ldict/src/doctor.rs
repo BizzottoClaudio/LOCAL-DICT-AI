@@ -226,7 +226,13 @@ fn ask_program() -> Answer {
 fn versions(daemon: Option<&Answer>, program: &Answer) -> Check {
     const NAME: CheckName = CheckName::Versions;
     let (answer, name, remedy) = match daemon {
-        Some(daemon) => (daemon, "the running ldictd", "run `ldict service restart`"),
+        // The installed one may be of another version, too.
+        Some(daemon) => (
+            daemon,
+            "the running ldictd",
+            "run `ldict service restart`; if it is not enough, install ldict and ldictd together, \
+             again",
+        ),
         None => (
             program,
             "ldictd",
