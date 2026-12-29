@@ -10,6 +10,10 @@ publish.workspace = true
 workspace = true
 
 [features]
+# The real engine and voice detector, on the CPU or on a GPU. See `ldict-engine`.
+transcribe-cpp = ["ldict-engine/transcribe-cpp"]
+metal = ["transcribe-cpp", "ldict-engine/metal"]
+vulkan = ["transcribe-cpp", "ldict-engine/vulkan"]
 # `--script`, for the black-box tests in `tests/`. Never in a build that is
 # used for real.
 scripted = ["dep:serde_json"]

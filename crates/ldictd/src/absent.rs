@@ -1,10 +1,10 @@
 //! What this build lacks: microphone, voice detector and engine. The daemon
 //! starts, answers, and refuses every session with the reason.
 
-use std::path::Path;
+use ldict_engine::{AudioSink, AudioSource, Capture, OpenError};
 
-use ldict_engine::{AudioSink, AudioSource, Capture, Engine, LoadError, Model, OpenError};
-use ldict_engine::{Vad, VadError};
+#[cfg(not(feature = "transcribe-cpp"))]
+pub use speech::{NoEngine, NoVad};
 
 pub struct NoMicrophone;
 
@@ -16,27 +16,34 @@ impl AudioSource for NoMicrophone {
     }
 }
 
-pub struct NoVad;
+#[cfg(not(feature = "transcribe-cpp"))]
+mod speech {
+    use std::path::Path;
 
-impl Vad for NoVad {
-    fn frame_samples(&self) -> u32 {
-        512
+    use ldict_engine::{Engine, LoadError, Model, Vad, VadError};
+
+    pub struct NoVad;
+
+    impl Vad for NoVad {
+        fn frame_samples(&self) -> u32 {
+            512
+        }
+
+        fn feed(&mut self, _samples: &[f32]) -> Result<Vec<f32>, VadError> {
+            Err(VadError("this build has no detector".into()))
+        }
+
+        fn reset(&mut self) {}
     }
 
-    fn feed(&mut self, _samples: &[f32]) -> Result<Vec<f32>, VadError> {
-        Err(VadError("this build has no detector".into()))
-    }
+    pub struct NoEngine;
 
-    fn reset(&mut self) {}
-}
-
-pub struct NoEngine;
-
-impl Engine for NoEngine {
-    fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
-        Err(LoadError::Failed {
-            path: path.into(),
-            reason: "this build has no speech engine".into(),
-        })
+    impl Engine for NoEngine {
+        fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
+            Err(LoadError::Failed {
+                path: path.into(),
+                reason: "this build has no speech engine".into(),
+            })
+        }
     }
 }

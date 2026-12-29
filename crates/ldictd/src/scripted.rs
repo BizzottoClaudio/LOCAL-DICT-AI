@@ -11,6 +11,11 @@
 //!   of stdin asks for a shutdown, so a test that dies does not leave daemons
 //!   behind.
 //!
+//! `ldictd --wav <file>` replaces only the microphone, with a mono 16 kHz WAV
+//! that plays from the start at every session, followed by two seconds of
+//! silence, and then stays mute. It obeys the end of stdin and reports
+//! `listening`, nothing else.
+//!
 //! Compiled only with the feature `scripted`, off by default: a daemon that
 //! is really used cannot be made to do any of this.
 
@@ -26,7 +31,7 @@ use std::time::Duration;
 
 use ldict_engine::scripted::{
     DecodeStep, Gate, LoadStep, ManualClock, ScriptedEngine, ScriptedSource, ScriptedVad,
-    SourceStep,
+    SourceStep, read_wav,
 };
 use ldict_engine::{
     AudioFault, AudioSink, AudioSource, CancelToken, Capture, DecodeOptions, Engine, LoadError,
@@ -118,14 +123,27 @@ enum Outcome {
     Panic(String),
 }
 
-/// Reads the script named by `--script <file>`, if the arguments start with
-/// it; otherwise the daemon is a normal one.
-pub fn load(
+/// Obeys `--script <file>` or `--wav <file>`, if the arguments start with one
+/// of them; otherwise the daemon is a normal one, with the `real` backends.
+pub fn load<E: Error + 'static>(
     arguments: &mut dyn Iterator<Item = OsString>,
+    real: impl FnOnce() -> Result<Backends, E>,
 ) -> Result<(Backends, Duration, Option<Console>), Box<dyn Error>> {
     match arguments.next() {
-        None => return Ok((crate::backends(), WRITE_TIMEOUT, None)),
+        None => return Ok((real()?, WRITE_TIMEOUT, None)),
         Some(argument) if argument == "--script" => {}
+        Some(argument) if argument == "--wav" => {
+            let file = arguments.next().ok_or("--wav needs a file")?;
+            let samples = read_wav(fs::File::open(file)?)?;
+            let backends = Backends {
+                source: Box::new(ScriptedSource::new([
+                    SourceStep::Samples(samples),
+                    SourceStep::Silence(2 * SAMPLE_RATE_HZ as usize),
+                ])),
+                ..real()?
+            };
+            return Ok((backends, WRITE_TIMEOUT, Some(Console::default())));
+        }
         Some(argument) => return Err(format!("unexpected argument: {}", argument.display()).into()),
     }
     let file = arguments.next().ok_or("--script needs a file")?;
@@ -175,6 +193,7 @@ fn observe(line: &str) {
 }
 
 /// The commands from the test.
+#[derive(Default)]
 pub struct Console {
     gates: Gates,
     clock: Arc<ManualClock>,

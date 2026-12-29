@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ldict_engine::{DecodeOptions, SystemClock};
+use ldict_engine::{DecodeOptions, Engine, LoadError, SystemClock, Vad};
 use ldict_ipc::paths::Paths;
 use ldict_ipc::{NativeTransport, Transport};
 
@@ -53,9 +53,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mut arguments = std::env::args_os().skip(1);
     #[cfg(feature = "scripted")]
-    let (backends, write_timeout, console) = scripted::load(&mut arguments)?;
+    let (backends, write_timeout, console) = scripted::load(&mut arguments, || backends(&paths))?;
     #[cfg(not(feature = "scripted"))]
-    let (backends, write_timeout) = (backends(), WRITE_TIMEOUT);
+    let (backends, write_timeout) = (backends(&paths)?, WRITE_TIMEOUT);
     if let Some(argument) = arguments.next() {
         return Err(format!("unexpected argument: {}", argument.display()).into());
     }
@@ -94,11 +94,26 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 /// The real ones, as far as this build has them.
-fn backends() -> Backends {
-    Backends {
+fn backends(paths: &Paths) -> Result<Backends, LoadError> {
+    let (engine, vad) = speech(paths)?;
+    Ok(Backends {
         source: Box::new(absent::NoMicrophone),
-        vad: Box::new(absent::NoVad),
-        engine: Box::new(absent::NoEngine),
+        vad,
+        engine,
         clock: Arc::new(SystemClock::new()),
-    }
+    })
+}
+
+type Speech = (Box<dyn Engine>, Box<dyn Vad>);
+
+#[cfg(feature = "transcribe-cpp")]
+fn speech(paths: &Paths) -> Result<Speech, LoadError> {
+    use ldict_engine::transcribe::{SileroVad, TranscribeEngine};
+    let vad = SileroVad::install(&paths.data.join("models"))?;
+    Ok((Box::new(TranscribeEngine::default()), Box::new(vad)))
+}
+
+#[cfg(not(feature = "transcribe-cpp"))]
+fn speech(_paths: &Paths) -> Result<Speech, LoadError> {
+    Ok((Box::new(absent::NoEngine), Box::new(absent::NoVad)))
 }
