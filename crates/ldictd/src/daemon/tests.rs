@@ -11,8 +11,8 @@ use ldict_engine::scripted::{
     ScriptedVad, SourceProbe, SourceStep,
 };
 use ldict_engine::{
-    AudioSink, CPU, CancelToken, Capture, LoadError, Model as Loadable, OpenError, TranscribeError,
-    VadError,
+    AudioSink, CPU, CancelToken, Capture, DeviceList, LoadError, Model as Loadable, OpenError,
+    TranscribeError, VadError,
 };
 use ldict_ipc::memory::MemoryTransport;
 use ldict_ipc::{Connection, Transport};
@@ -94,6 +94,7 @@ impl Running {
             segmenter: SegmenterConfig::new(FRAME),
             decode: DecodeOptions::default(),
             model: Some(MODEL.into()),
+            device: None,
             config_file: "config.toml".into(),
             write_timeout: Duration::from_secs(60),
         };
@@ -173,6 +174,7 @@ fn listen_request() -> ListenRequest {
         client_pid: 7,
         stop_keywords: vec!["fine dettatura".into()],
         keep_keyword: false,
+        device: None,
         model: None,
         language: None,
         vocabulary: Vec::new(),
@@ -578,16 +580,24 @@ impl Stubborn {
 }
 
 impl AudioSource for Stubborn {
-    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+    fn open(
+        &mut self,
+        device: Option<&str>,
+        sink: AudioSink,
+    ) -> Result<Box<dyn Capture>, OpenError> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = self.opening.take() {
             gate.wait(&CancelToken::new());
         }
         assert!(!self.inner.probe().is_open(), "two captures at once");
         Ok(Box::new(StubbornCapture {
-            inner: self.inner.open(sink)?,
+            inner: self.inner.open(device, sink)?,
             closing: self.closing.take(),
         }))
+    }
+
+    fn devices(&self) -> Arc<dyn DeviceList> {
+        self.inner.devices()
     }
 }
 

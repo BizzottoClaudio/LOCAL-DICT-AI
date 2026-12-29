@@ -4,11 +4,14 @@
 //! The file is a [`Script`] in JSON. The daemon stays in the foreground and:
 //!
 //! - writes to stdout one line for each thing worth observing: `listening`,
+//!   `listing` the devices, `opening <device>` with the id if one was chosen,
 //!   `opened`, `closed`, `load <path>`, `decode <language> <samples> <terms>`
-//!   with the vocabulary separated by `|`, `unload`. Loads and decodes are
-//!   reported when they start;
+//!   with the vocabulary separated by `|`, `unload`. Listings, loads and
+//!   decodes are reported when they start;
 //! - reads commands from stdin, one per line: `open <gate>`,
-//!   `advance <milliseconds>` for the clock, which is otherwise still. The end
+//!   `advance <milliseconds>` for the clock, which is otherwise still,
+//!   `devices <JSON>` for those connected from now on, confirmed by the line
+//!   `devices`. The end
 //!   of stdin asks for a shutdown, so a test that dies does not leave daemons
 //!   behind.
 //!
@@ -34,15 +37,16 @@ use std::thread;
 use std::time::Duration;
 
 use ldict_engine::scripted::{
-    DecodeStep, Gate, LoadStep, ManualClock, ScriptedEngine, ScriptedSource, ScriptedVad,
-    SourceStep, read_wav,
+    DecodeStep, Gate, LoadStep, ManualClock, ScriptedDevices, ScriptedEngine, ScriptedSource,
+    ScriptedVad, SourceStep, read_wav,
 };
 use ldict_engine::{
-    AudioFault, AudioSink, AudioSource, CPU, CancelToken, Capture, DecodeOptions, Engine, Gpu,
-    LoadError, Model, ModelTraits, OpenError, TranscribeError, Vad, VadError,
+    AudioFault, AudioSink, AudioSource, CPU, CancelToken, Capture, DecodeOptions, DeviceList,
+    Engine, Gpu, ListError, LoadError, Model, ModelTraits, OpenError, TranscribeError, Vad,
+    VadError,
 };
 use ldict_models::{CATALOG, Store};
-use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
+use ldict_proto::{DeviceInfo, InputDevice, SAMPLE_RATE_HZ};
 use serde::Deserialize;
 
 use crate::WRITE_TIMEOUT;
@@ -57,8 +61,13 @@ const SAMPLES_PER_MS: usize = SAMPLE_RATE_HZ as usize / 1000;
 #[serde(deny_unknown_fields)]
 struct Script {
     write_timeout_ms: Option<u64>,
-    /// One for each time the microphone is opened; the last one is repeated.
+    /// One for each attempt to open a microphone, whichever it is; the last one
+    /// is repeated.
     sessions: Vec<Session>,
+    /// The microphones; without a value there is only one.
+    devices: Option<Vec<InputDevice>>,
+    /// Holds every list of the microphones.
+    list_after: Option<String>,
     /// One for each load; those not listed succeed.
     #[serde(default)]
     loads: Vec<Load>,
@@ -207,17 +216,24 @@ pub fn load<E: Error + 'static>(
     };
     let mut gates = Gates::default();
     let clock = Arc::new(ManualClock::new());
+    let devices = script
+        .devices
+        .map_or_else(ScriptedDevices::default, ScriptedDevices::new);
     let backends = Backends {
-        source: Box::new(Source(
-            script
+        source: Box::new(Source {
+            sessions: script
                 .sessions
                 .iter()
                 .map(|session| {
                     let gate = session.open_after.as_ref().map(|name| gates.named(name));
-                    (gate, session.source(&mut gates))
+                    (gate, session.source(&mut gates).with_devices(&devices))
                 })
                 .collect(),
-        )),
+            devices: ObservedDevices {
+                gate: script.list_after.map(|name| gates.named(&name)),
+                devices: devices.clone(),
+            },
+        }),
         vad: Box::new(Detector {
             next: script.sessions.iter().map(Session::vad).collect(),
             current: ScriptedVad::new(frame_samples(), &[]),
@@ -240,7 +256,12 @@ pub fn load<E: Error + 'static>(
             None => models,
         },
     };
-    Ok((backends, write_timeout, Some(Console { gates, clock })))
+    let console = Console {
+        gates,
+        clock,
+        devices,
+    };
+    Ok((backends, write_timeout, Some(console)))
 }
 
 /// Writes one line to stdout, for the test.
@@ -255,6 +276,7 @@ fn observe(line: &str) {
 pub struct Console {
     gates: Gates,
     clock: Arc<ManualClock>,
+    devices: ScriptedDevices,
 }
 
 impl Console {
@@ -278,6 +300,11 @@ impl Console {
             Some(("advance", ms)) => self
                 .clock
                 .advance(Duration::from_millis(ms.parse().expect("a number"))),
+            Some(("devices", list)) => {
+                let list = serde_json::from_str(list).expect("a list of devices");
+                self.devices.replace(list);
+                observe("devices");
+            }
             _ => panic!("unknown command: {line}"),
         }
     }
@@ -362,17 +389,25 @@ impl Decode {
     }
 }
 
-/// For each session, the gate that holds the opening and the microphone.
-struct Source(VecDeque<(Option<Gate>, ScriptedSource)>);
+struct Source {
+    /// For each, the gate that holds the opening and the microphone.
+    sessions: VecDeque<(Option<Gate>, ScriptedSource)>,
+    devices: ObservedDevices,
+}
 
 impl AudioSource for Source {
-    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
-        if let Some(gate) = &self.0[0].0 {
+    fn open(
+        &mut self,
+        device: Option<&str>,
+        sink: AudioSink,
+    ) -> Result<Box<dyn Capture>, OpenError> {
+        observe(format!("opening {}", device.unwrap_or_default()).trim_end());
+        if let Some(gate) = &self.sessions[0].0 {
             gate.wait(&CancelToken::new());
         }
-        let capture = self.0[0].1.open(sink);
-        if self.0.len() > 1 {
-            self.0.pop_front();
+        let capture = self.sessions[0].1.open(device, sink);
+        if self.sessions.len() > 1 {
+            self.sessions.pop_front();
         }
         let capture = capture?;
         observe("opened");
@@ -380,6 +415,26 @@ impl AudioSource for Source {
             device: capture.device().clone(),
             capture: Some(capture),
         }))
+    }
+
+    fn devices(&self) -> Arc<dyn DeviceList> {
+        Arc::new(self.devices.clone())
+    }
+}
+
+#[derive(Clone)]
+struct ObservedDevices {
+    gate: Option<Gate>,
+    devices: ScriptedDevices,
+}
+
+impl DeviceList for ObservedDevices {
+    fn list(&self) -> Result<Vec<InputDevice>, ListError> {
+        observe("listing");
+        if let Some(gate) = &self.gate {
+            gate.wait(&CancelToken::new());
+        }
+        self.devices.list()
     }
 }
 

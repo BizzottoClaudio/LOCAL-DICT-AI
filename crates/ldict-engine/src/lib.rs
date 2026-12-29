@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | [`Engine`], [`Model`] | [`ScriptedEngine`](scripted::ScriptedEngine) | `transcribe`, feature `transcribe-cpp` |
 //! | [`Vad`] | [`ScriptedVad`](scripted::ScriptedVad) | `transcribe`, feature `transcribe-cpp` |
-//! | [`AudioSource`], [`Capture`] | [`ScriptedSource`](scripted::ScriptedSource) | `microphone`, feature `microphone` |
+//! | [`AudioSource`], [`Capture`], [`DeviceList`] | [`ScriptedSource`](scripted::ScriptedSource) | `microphone`, feature `microphone` |
 //! | [`Clock`] | [`ManualClock`](scripted::ManualClock) | [`SystemClock`] |
 //!
 //! The scripted versions are always compiled, because the daemon itself can
@@ -24,7 +24,9 @@ pub mod scripted;
 pub mod transcribe;
 mod vad;
 
-pub use audio::{AudioEvent, AudioFault, AudioSink, AudioSource, Capture, OpenError};
+pub use audio::{
+    AudioEvent, AudioFault, AudioSink, AudioSource, Capture, DeviceList, ListError, OpenError,
+};
 pub use cancel::CancelToken;
 pub use clock::{Clock, SystemClock};
 pub use engine::{CPU, DecodeOptions, Engine, Gpu, LoadError, Model, ModelTraits, TranscribeError};

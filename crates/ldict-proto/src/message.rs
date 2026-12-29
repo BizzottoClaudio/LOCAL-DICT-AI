@@ -8,6 +8,7 @@
 //! | `Listen` | `Event`, any number; `Warning` | `Event(End)` |
 //! | `Stop`, `Cancel` | | `Done` |
 //! | `Status` | | `Status` |
+//! | `ListDevices` | | `Devices` |
 //! | `ListModels` | | `Models` |
 //! | `PullModel` | `Pull`, any number | `Done` |
 //! | `RemoveModel`, `SetDefaultModel` | | `Done` |
@@ -28,6 +29,7 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
+use crate::devices::InputDevice;
 use crate::event::{ErrorKind, ListenEvent, SessionId};
 use crate::models::{ModelInfo, PullProgress};
 
@@ -49,6 +51,8 @@ pub enum Request {
     },
     /// Describe the daemon.
     Status,
+    /// Describe the microphones, without opening any.
+    ListDevices,
     /// Describe every model of the catalog.
     ListModels,
     /// Download a model, or verify the one that is there.
@@ -79,6 +83,8 @@ pub struct ListenRequest {
     pub stop_keywords: Vec<String>,
     /// Leave the stop keyword in the text.
     pub keep_keyword: bool,
+    /// Id or name of the microphone. It must be connected.
+    pub device: Option<String>,
     /// Id in the catalog, or absolute path of a GGUF file.
     pub model: Option<String>,
     /// Code of the spoken language. The models that detect it ignore it.
@@ -99,7 +105,7 @@ pub struct ListenRequest {
 pub enum Reply {
     /// Something happened in the session of this `listen`.
     Event(ListenEvent),
-    /// Something in the request has no effect. The command goes on.
+    /// Something in the request, or in the configuration, has no effect. The command goes on.
     Warning {
         /// Explanation for a person.
         message: String,
@@ -109,6 +115,8 @@ pub enum Reply {
     Done,
     /// Answer to `status`.
     Status(StatusReport),
+    /// Answer to `devices list`, in the order of the system.
+    Devices(Vec<InputDevice>),
     /// The catalog, in its order.
     Models(Vec<ModelInfo>),
     /// How far a download has got.

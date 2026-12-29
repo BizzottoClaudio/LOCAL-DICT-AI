@@ -3,7 +3,8 @@
 //! | Thread | Owns | Can block on |
 //! |---|---|---|
 //! | control (the caller of [`Daemon::run`]) | [`Machine`], the queues of the others, the configuration | small files: configuration, sizes of the models |
-//! | `audio` | microphone, voice detector, segmenter | opening and closing the microphone |
+//! | `audio` | microphone, voice detector, segmenter | listing the microphones to choose one, opening and closing it |
+//! | `devices` | nothing | listing the microphones for the clients |
 //! | `engine` | engine and model | loading, decoding, deleting a model |
 //! | `pull`, one for each download | the file being downloaded | network, disk |
 //! | `accept` | listener | waiting for clients |
@@ -25,6 +26,7 @@
 
 mod audio;
 mod clients;
+mod devices;
 mod engine;
 mod models;
 mod run;
@@ -55,6 +57,7 @@ use ldict_proto::{
 
 use crate::config;
 use audio::{AudioCommand, AudioWorker};
+use devices::Choice;
 use engine::{EngineCommand, EngineWorker};
 use models::{Pull, Refusal};
 use run::RunData;
@@ -91,6 +94,9 @@ pub struct Settings {
     /// Model of the sessions that do not choose one: an id or a path, as in
     /// the configuration.
     pub model: Option<String>,
+    /// Id or name of the microphone of the sessions that do not choose one, if
+    /// it is connected.
+    pub device: Option<String>,
     /// Changed by `models default`, and named in the errors that the user can
     /// solve by editing it.
     pub config_file: PathBuf,
@@ -199,6 +205,13 @@ impl Daemon {
         // Every thread that must end before the process holds a clone.
         let (busy, finished) = mpsc::channel::<()>();
 
+        // The shutdown does not wait for it: there will be nobody to answer.
+        let (device_queue, waiting) = mpsc::channel();
+        let (list, inbox_) = (source.devices(), inbox.clone());
+        thread::Builder::new()
+            .name("devices".into())
+            .spawn(move || devices::answer(&*list, &waiting, &inbox_))?;
+
         let (audio, commands) = mpsc::channel();
         let worker = AudioWorker::new(source, vad, settings.segmenter.clone(), inbox.clone());
         spawn("audio", &busy, move || worker.run(&commands))?;
@@ -221,6 +234,7 @@ impl Daemon {
             inbox,
             audio,
             engine: engine_queue,
+            devices: device_queue,
             accepting: true,
             silent: HashSet::new(),
             clients: HashMap::new(),
@@ -274,6 +288,8 @@ struct Control {
     inbox: Sender<Message>,
     audio: Sender<AudioCommand>,
     engine: Sender<EngineCommand>,
+    /// Who waits for the list of the microphones.
+    devices: Sender<ClientId>,
     /// Clients can still connect.
     accepting: bool,
     /// The connections that have not asked for anything yet.
@@ -426,6 +442,11 @@ impl Control {
             Request::Stop { session_id } => self.input(Input::Stop { client, session_id }),
             Request::Cancel { session_id } => self.input(Input::Cancel { client, session_id }),
             Request::Status => self.reply(client, Reply::Status(self.status())),
+            Request::ListDevices => match self.require_running() {
+                // The thread lives as long as the queue.
+                Ok(()) => drop(self.devices.send(client)),
+                Err(refusal) => self.reply(client, refusal.into()),
+            },
             Request::ListModels => {
                 let default = self.settings.model.as_deref();
                 let default = default.and_then(|model| {
@@ -464,14 +485,20 @@ impl Control {
         })
     }
 
-    fn pull(&mut self, client: ClientId, id: &str) -> Result<(), Refusal> {
-        let model = self.known(id)?;
+    /// Refuses what would only be interrupted.
+    fn require_running(&self) -> Result<(), Refusal> {
         if self.machine.is_shutting_down() {
             return Err(Refusal::new(
                 ErrorKind::DaemonUnreachable,
                 "the daemon is shutting down",
             ));
         }
+        Ok(())
+    }
+
+    fn pull(&mut self, client: ClientId, id: &str) -> Result<(), Refusal> {
+        let model = self.known(id)?;
+        self.require_running()?;
         let store = self.models.clone();
         let pull = Pull::start(store, model, client, &self.busy, self.inbox.clone())
             .map_err(|error| Refusal::new(ErrorKind::Internal, error.to_string()))?;
@@ -615,6 +642,9 @@ impl Control {
         if let Some(traits) = self.in_memory(&model) {
             require_language(traits, &options)?;
         }
+        let choice = |required| move |wanted| Choice { wanted, required };
+        let microphone = request.device.map(choice(true));
+        let microphone = microphone.or_else(|| self.settings.device.clone().map(choice(false)));
         let duration = |ms: std::num::NonZeroU64| Duration::from_millis(ms.get());
         let listen = Listen {
             client,
@@ -625,7 +655,8 @@ impl Control {
             max_duration: request.max_duration_ms.map(duration),
             no_speech_timeout: request.no_speech_timeout_ms.map(duration),
         };
-        Ok((listen, RunData::new(matcher, options)))
+        let data = RunData::new(client, matcher, options, microphone);
+        Ok((listen, data))
     }
 
     fn listen(&mut self, listen: Listen, data: RunData) {
@@ -791,7 +822,11 @@ impl Control {
             Reply::Event(ListenEvent::ModelReady | ListenEvent::Ready { .. })
             | Reply::Warning { .. }
             | Reply::Pull(_) => false,
-            Reply::Done | Reply::Status(_) | Reply::Models(_) | Reply::Error { .. } => true,
+            Reply::Done
+            | Reply::Status(_)
+            | Reply::Devices(_)
+            | Reply::Models(_)
+            | Reply::Error { .. } => true,
         };
         if let Some(replies) = self.clients.get(&client) {
             let _ = replies.send(reply);

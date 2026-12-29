@@ -75,9 +75,13 @@ fn converse(
                 error_kind,
                 message,
             },
-            Ok(Reply::Done | Reply::Status(_) | Reply::Models(_) | Reply::Pull(_)) => {
-                Failure::unexpected_reply()
-            }
+            Ok(
+                Reply::Done
+                | Reply::Status(_)
+                | Reply::Devices(_)
+                | Reply::Models(_)
+                | Reply::Pull(_),
+            ) => Failure::unexpected_reply(),
             Err(_) if cancellation.is_cancelled() => {
                 segments.clear();
                 Failure {

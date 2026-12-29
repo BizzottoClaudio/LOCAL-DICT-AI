@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
 use ldict_core::segmenter::{Segment, Segmenter, SegmenterConfig, SegmenterEvent};
-use ldict_core::session::{Input, RunId, SegmentId};
-use ldict_engine::{AudioEvent, AudioFault, AudioSource, Capture, Vad};
-use ldict_proto::ErrorKind;
+use ldict_core::session::{ClientId, Input, RunId, SegmentId};
+use ldict_engine::{AudioEvent, AudioFault, AudioSource, Capture, DeviceList, OpenError, Vad};
+use ldict_proto::{ErrorKind, Reply};
 
+use super::devices;
+use super::models::Refusal;
 use super::run::{RunData, TooFarBehind};
 use super::{Message, Panicked, contain};
 
@@ -40,6 +42,7 @@ pub enum AudioCommand {
 
 pub struct AudioWorker {
     source: Box<dyn AudioSource>,
+    devices: Arc<dyn DeviceList>,
     vad: Box<dyn Vad>,
     segmenter: SegmenterConfig,
     report: Report,
@@ -62,6 +65,11 @@ impl Report {
     fn send(&self, input: Input) {
         let _ = self.0.send(Message::Input(input));
     }
+
+    fn warn(&self, client: ClientId, message: String) {
+        let reply = Reply::Warning { message };
+        let _ = self.0.send(Message::Answer { client, reply });
+    }
 }
 
 impl AudioWorker {
@@ -77,6 +85,7 @@ impl AudioWorker {
         assert_eq!(segmenter.frame_samples, vad.frame_samples());
         Segmenter::new(segmenter.clone()).expect("the configuration was validated");
         Self {
+            devices: source.devices(),
             source,
             vad,
             segmenter,
@@ -116,21 +125,12 @@ impl AudioWorker {
         if data.is_released() {
             return;
         }
-        let sink = Box::new(move |event: AudioEvent<'_>| {
-            let _ = queue.send(match event {
-                AudioEvent::Samples(samples) => AudioCommand::Captured {
-                    run,
-                    samples: samples.to_vec(),
-                },
-                AudioEvent::Failed(fault) => AudioCommand::Broken { run, fault },
-            });
-        });
-        let opened = contain(|| {
-            self.vad.reset();
-            self.source.open(sink)
-        });
-        let (error_kind, message) = match opened {
-            Ok(Ok(capture)) => {
+        let Refusal {
+            error_kind,
+            message,
+        } = match contain(|| self.open_device(run, &data, &queue)) {
+            Ok(Ok(None)) => return,
+            Ok(Ok(Some(capture))) => {
                 self.recording = Some(Recording {
                     run,
                     data,
@@ -142,10 +142,10 @@ impl AudioWorker {
                 });
                 return;
             }
-            Ok(Err(error)) => (ErrorKind::from(&error), error.to_string()),
-            Err(Panicked) => (
+            Ok(Err(refusal)) => refusal,
+            Err(Panicked) => Refusal::new(
                 ErrorKind::MicUnavailable,
-                "opening the microphone failed unexpectedly".into(),
+                "opening the microphone failed unexpectedly",
             ),
         };
         self.report.send(Input::AudioOpenFailed {
@@ -153,6 +153,61 @@ impl AudioWorker {
             error_kind,
             message,
         });
+    }
+
+    /// Opens the microphone chosen for the run. `None` if the run is released
+    /// before.
+    fn open_device(
+        &mut self,
+        run: RunId,
+        data: &RunData,
+        queue: &Sender<AudioCommand>,
+    ) -> Result<Option<Box<dyn Capture>>, Refusal> {
+        let mut open = |device: Option<&str>| {
+            let queue = queue.clone();
+            let sink = Box::new(move |event: AudioEvent<'_>| {
+                let _ = queue.send(match event {
+                    AudioEvent::Samples(samples) => AudioCommand::Captured {
+                        run,
+                        samples: samples.to_vec(),
+                    },
+                    AudioEvent::Failed(fault) => AudioCommand::Broken { run, fault },
+                });
+            });
+            self.vad.reset();
+            self.source.open(device, sink)
+        };
+        let Some(choice) = data.microphone() else {
+            return Ok(Some(open(None)?));
+        };
+
+        let connected = devices::list(&*self.devices)?;
+        // The list, like an opening, can take long.
+        if data.is_released() {
+            return Ok(None);
+        }
+        let found = choice.find(&connected)?;
+        if let Some(device) = found {
+            match open(Some(&device.id)) {
+                // It was there a moment ago.
+                Err(OpenError::NotConnected) => {}
+                outcome => return Ok(Some(outcome?)),
+            }
+        }
+        if choice.required {
+            let gone = |other: &&_| found != Some(*other);
+            return Err(choice.missing(connected.iter().filter(gone)));
+        }
+        if data.is_released() {
+            return Ok(None);
+        }
+        let message = format!(
+            "the configured microphone {:?} is not connected: using the default one of the system",
+            choice.wanted
+        );
+        log::warn!("run {}: {message}", run.0);
+        self.report.warn(data.client(), message);
+        Ok(Some(open(None)?))
     }
 
     fn captured(&mut self, run: RunId, samples: &[f32]) {
@@ -318,7 +373,12 @@ mod tests {
         let matcher = StopMatcher::new(&[], false).unwrap();
         let (run, data) = (
             RunId(0),
-            Arc::new(RunData::new(matcher, DecodeOptions::default())),
+            Arc::new(RunData::new(
+                ClientId(0),
+                matcher,
+                DecodeOptions::default(),
+                None,
+            )),
         );
         worker.open(run, data.clone(), queue);
 

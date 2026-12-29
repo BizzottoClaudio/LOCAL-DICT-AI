@@ -299,6 +299,7 @@ fn blocked_client_is_cancelled_after_write_timeout_and_audio_keeps_flowing() {
         client_pid: 1,
         stop_keywords: Vec::new(),
         keep_keyword: false,
+        device: None,
         model: None,
         language: None,
         vocabulary: Vec::new(),

@@ -58,7 +58,7 @@ fn describe(permission: &Result<(), OpenError>) -> &'static str {
         Ok(()) => "authorized",
         Err(OpenError::PermissionDenied) => "denied",
         Err(OpenError::PermissionNotDetermined) => "not determined",
-        Err(OpenError::Unavailable(_)) => "unknown",
+        Err(OpenError::NotConnected | OpenError::Unavailable(_)) => "unknown",
     }
 }
 

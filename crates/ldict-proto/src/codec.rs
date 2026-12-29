@@ -4,7 +4,7 @@
 //! A message is one line of UTF-8 JSON ending in `\n`:
 //!
 //! ```json
-//! {"v":3,"body":{"command":"status"}}
+//! {"v":4,"body":{"command":"status"}}
 //! ```
 //!
 //! `v` is the [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION) of the sender. It
@@ -206,9 +206,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, ListenRequest, ModelFile, ModelInfo,
-        ModelState, PullProgress, Reply, Request, SessionId, SessionStatus, StatusReport,
-        StopReason,
+        CloseReason, DeviceInfo, End, ErrorKind, InputDevice, ListenEvent, ListenRequest,
+        ModelFile, ModelInfo, ModelState, PullProgress, Reply, Request, SessionId, SessionStatus,
+        StatusReport, StopReason,
     };
 
     /// The decoded results, and how the stream ended.
@@ -269,6 +269,7 @@ mod tests {
                         client_pid,
                         stop_keywords,
                         keep_keyword: flag,
+                        device: model.clone(),
                         language: model.clone(),
                         model,
                         vocabulary: terms,
@@ -282,6 +283,7 @@ mod tests {
             option::of(session_id()).prop_map(|session_id| Request::Stop { session_id }),
             option::of(session_id()).prop_map(|session_id| Request::Cancel { session_id }),
             Just(Request::Status),
+            Just(Request::ListDevices),
             Just(Request::ListModels),
             text().prop_map(|id| Request::PullModel { id }),
             text().prop_map(|id| Request::RemoveModel { id }),
@@ -315,6 +317,14 @@ mod tests {
                 file,
             },
         )
+    }
+
+    fn device() -> impl Strategy<Value = InputDevice> {
+        (text(), text(), any::<bool>()).prop_map(|(id, name, default)| InputDevice {
+            id,
+            name,
+            default,
+        })
     }
 
     fn progress() -> impl Strategy<Value = PullProgress> {
@@ -366,6 +376,7 @@ mod tests {
             prop_oneof![Just(ListenEvent::ModelReady), ready, segment, end].prop_map(Reply::Event),
             Just(Reply::Done),
             vec(model_info(), 0..3).prop_map(Reply::Models),
+            vec(device(), 0..3).prop_map(Reply::Devices),
             progress().prop_map(Reply::Pull),
             (option::of(session), option::of(text())).prop_map(|(session, model_device)| {
                 Reply::Status(StatusReport {
@@ -432,7 +443,7 @@ mod tests {
     fn wire_form_is_the_documented_one() {
         assert_eq!(
             encode(&Request::Status),
-            b"{\"v\":3,\"body\":{\"command\":\"status\"}}\n"
+            b"{\"v\":4,\"body\":{\"command\":\"status\"}}\n"
         );
     }
 
@@ -514,8 +525,8 @@ mod tests {
             r#"{"v":-1,"body":{"command":"status"}}"#,
             r#"{"v":"1","body":{"command":"status"}}"#,
             r#"{"v":4294967296,"body":{"command":"status"}}"#,
-            r#"{"v":3}"#,
-            r#"{"v":3,"body":{"command":"status"}} {}"#,
+            r#"{"v":4}"#,
+            r#"{"v":4,"body":{"command":"status"}} {}"#,
         ] {
             let result = decode_line(line);
             assert!(
@@ -551,7 +562,7 @@ mod tests {
             .collect();
         lines.push(json!({ "v": SECRET }).to_string().into_bytes());
         lines.push(SECRET.into());
-        lines.push(format!(r#"{{"v":3,"body":"{SECRET}"#).into_bytes());
+        lines.push(format!(r#"{{"v":4,"body":"{SECRET}"#).into_bytes());
         lines.push([SECRET.as_bytes(), b"\xff"].concat());
 
         fn check<T: DeserializeOwned + fmt::Debug>(line: &[u8]) {

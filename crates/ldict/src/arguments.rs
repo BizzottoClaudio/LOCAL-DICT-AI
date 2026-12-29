@@ -38,9 +38,22 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t)]
         format: ReportFormat,
     },
+    /// Show the microphones.
+    #[command(subcommand)]
+    Devices(DevicesCommand),
     /// List, download and remove the models.
     #[command(subcommand)]
     Models(ModelsCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DevicesCommand {
+    /// Show name and id of the microphones that are connected; `*` marks the
+    /// default one of the system.
+    List {
+        #[arg(long, value_enum, default_value_t)]
+        format: ReportFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -74,6 +87,10 @@ pub struct ListenArguments {
     /// Id of the session, for `stop` and `cancel`. Generated if missing.
     #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
     session_id: Option<String>,
+    /// Microphone to use, by id or by name, instead of the configured one or of
+    /// the default one of the system: see `devices list`.
+    #[arg(long, value_name = "ID|NAME", value_parser = NonEmptyStringValueParser::new())]
+    device: Option<String>,
     /// Model to use instead of the default one: an id from `models list`, or a
     /// GGUF file.
     #[arg(long, value_name = "ID|PATH", value_parser = model)]
@@ -123,6 +140,7 @@ impl From<ListenArguments> for ListenRequest {
             client_pid: std::process::id(),
             stop_keywords: arguments.stop_keywords,
             keep_keyword: arguments.keep_keyword,
+            device: arguments.device,
             model: arguments.model,
             language: arguments.language,
             vocabulary: arguments.vocabulary,
@@ -203,6 +221,7 @@ mod tests {
             "--language=en",
             "--vocabulary=pull request",
             "--vocabulary=caffè",
+            "--device=Microfono (USB)",
         ])
         .unwrap();
         assert_eq!(request.stop_keywords, ["fine dettatura", "così è"]);
@@ -212,6 +231,7 @@ mod tests {
         assert_eq!(request.no_speech_timeout_ms, NonZeroU64::new(2_500));
         assert!(request.keep_keyword);
         assert_eq!(request.model, None);
+        assert_eq!(request.device.as_deref(), Some("Microfono (USB)"));
         assert_eq!(request.language.as_deref(), Some("en"));
         assert_eq!(request.vocabulary, ["pull request", "caffè"]);
     }
@@ -255,6 +275,7 @@ mod tests {
             "--no-speech-timeout=0",
             "--session-id=",
             "--model=",
+            "--device=",
             "--format=json",
             "--language=",
             "--language=italiano",

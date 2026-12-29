@@ -8,15 +8,32 @@ pub use speech::{NoEngine, NoVad};
 
 #[cfg(not(feature = "microphone"))]
 mod microphone {
-    use ldict_engine::{AudioSink, AudioSource, Capture, OpenError};
+    use std::sync::Arc;
+
+    use ldict_engine::{AudioSink, AudioSource, Capture, DeviceList, ListError, OpenError};
+    use ldict_proto::InputDevice;
+
+    const REASON: &str = "this build has no microphone support";
 
     pub struct NoMicrophone;
 
     impl AudioSource for NoMicrophone {
-        fn open(&mut self, _sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
-            Err(OpenError::Unavailable(
-                "this build has no microphone support".into(),
-            ))
+        fn open(
+            &mut self,
+            _device: Option<&str>,
+            _sink: AudioSink,
+        ) -> Result<Box<dyn Capture>, OpenError> {
+            Err(OpenError::Unavailable(REASON.into()))
+        }
+
+        fn devices(&self) -> Arc<dyn DeviceList> {
+            Arc::new(Self)
+        }
+    }
+
+    impl DeviceList for NoMicrophone {
+        fn list(&self) -> Result<Vec<InputDevice>, ListError> {
+            Err(ListError(REASON.into()))
         }
     }
 }

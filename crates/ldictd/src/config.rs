@@ -17,6 +17,7 @@ use serde::{Deserialize, Deserializer};
 ///
 /// ```toml
 /// model = "parakeet-tdt-0.6b-v3"
+/// device = "Headset Microphone"
 /// language = "it"
 /// vocabulary = ["pull request", "Kubernetes"]
 /// gpu = "NVIDIA GeForce RTX 5070"
@@ -30,6 +31,9 @@ pub struct Config {
     /// Model of the sessions that do not choose one: its id in the catalog, or
     /// the absolute path of a GGUF file.
     pub model: Option<String>,
+    /// Id or name of the microphone of the sessions that do not choose one. If
+    /// it is not connected they use the default one of the system.
+    pub device: Option<String>,
     /// ISO 639 code of the spoken language, for the sessions that do not choose
     /// one.
     pub language: String,
@@ -50,6 +54,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             model: None,
+            device: None,
             language: "it".into(),
             vocabulary: Vec::new(),
             gpu: None,
@@ -124,6 +129,9 @@ impl Config {
             return Err(format!(
                 "`model` is neither the id of a model nor an absolute path: {model}"
             ));
+        }
+        if config.device.as_ref().is_some_and(String::is_empty) {
+            return Err("`device` is empty".into());
         }
         check_language(&config.language).map_err(|error| format!("`language`: {error}"))?;
         check_vocabulary(&config.vocabulary).map_err(|error| format!("`vocabulary`: {error}"))?;
@@ -374,10 +382,11 @@ mod tests {
         };
         let config = Config::parse(&format!(
             "model = '{model}'\nlanguage = 'en'\nsilence_ms = 700\nmax_duration_s = 60\n\
-             vocabulary = ['pull request', 'Rust']\ngpu = 'Radeon'"
+             vocabulary = ['pull request', 'Rust']\ngpu = 'Radeon'\ndevice = 'Cuffie'"
         ))
         .unwrap();
         assert_eq!(config.model, Some(model.into()));
+        assert_eq!(config.device.as_deref(), Some("Cuffie"));
         let decode = config.decode();
         assert_eq!(decode.language.as_deref(), Some("en"));
         assert_eq!(decode.vocabulary, ["pull request", "Rust"]);
@@ -404,6 +413,8 @@ mod tests {
             ("vocabulary = 'Rust'", "vocabulary"),
             ("vocabulary = ['']", "vocabulary"),
             ("gpu = false", "gpu"),
+            ("device = ''", "device"),
+            ("device = 1", "device"),
             ("language = 'it'\nmodel", "line 2"),
         ] {
             let error = Config::parse(text).unwrap_err();
