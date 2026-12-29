@@ -295,6 +295,7 @@ mod tests {
     use std::sync::mpsc;
 
     use ldict_core::matcher::StopMatcher;
+    use ldict_engine::DecodeOptions;
     use ldict_engine::scripted::{ScriptedSource, ScriptedVad};
 
     use super::*;
@@ -315,7 +316,10 @@ mod tests {
             inbox,
         );
         let matcher = StopMatcher::new(&[], false).unwrap();
-        let (run, data) = (RunId(0), Arc::new(RunData::new(matcher)));
+        let (run, data) = (
+            RunId(0),
+            Arc::new(RunData::new(matcher, DecodeOptions::default())),
+        );
         worker.open(run, data.clone(), queue);
 
         // Every sample tells its own position.

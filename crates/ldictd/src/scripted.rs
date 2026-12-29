@@ -4,8 +4,9 @@
 //! The file is a [`Script`] in JSON. The daemon stays in the foreground and:
 //!
 //! - writes to stdout one line for each thing worth observing: `listening`,
-//!   `opened`, `closed`, `load <path>`, `decode <language> <samples>`,
-//!   `unload`. Loads and decodes are reported when they start;
+//!   `opened`, `closed`, `load <path>`, `decode <language> <samples> <terms>`
+//!   with the vocabulary separated by `|`, `unload`. Loads and decodes are
+//!   reported when they start;
 //! - reads commands from stdin, one per line: `open <gate>`,
 //!   `advance <milliseconds>` for the clock, which is otherwise still. The end
 //!   of stdin asks for a shutdown, so a test that dies does not leave daemons
@@ -37,8 +38,8 @@ use ldict_engine::scripted::{
     SourceStep, read_wav,
 };
 use ldict_engine::{
-    AudioFault, AudioSink, AudioSource, CancelToken, Capture, DecodeOptions, Engine, LoadError,
-    Model, OpenError, TranscribeError, Vad, VadError,
+    AudioFault, AudioSink, AudioSource, CPU, CancelToken, Capture, DecodeOptions, Engine, Gpu,
+    LoadError, Model, ModelTraits, OpenError, TranscribeError, Vad, VadError,
 };
 use ldict_models::{CATALOG, Store};
 use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
@@ -65,6 +66,14 @@ struct Script {
     #[serde(default)]
     decodes: Vec<Decode>,
     models: Option<Models>,
+    /// The names of the GPUs. The first one is the automatic choice.
+    #[serde(default)]
+    gpus: Vec<String>,
+    /// The languages of every model; without a value they ignore it.
+    languages: Option<Vec<String>>,
+    /// The models do not support a vocabulary.
+    #[serde(default)]
+    no_vocabulary: bool,
 }
 
 /// Where the models are downloaded from. All those of the catalog keep their
@@ -159,10 +168,11 @@ enum Outcome {
 pub fn load<E: Error + 'static>(
     arguments: &mut dyn Iterator<Item = OsString>,
     models: Store,
-    real: impl FnOnce(Store) -> Result<Backends, E>,
+    gpu: Gpu,
+    real: impl FnOnce(Store, Gpu) -> Result<Backends, E>,
 ) -> Result<(Backends, Duration, Option<Console>), Box<dyn Error>> {
     match arguments.next() {
-        None => return Ok((real(models)?, WRITE_TIMEOUT, None)),
+        None => return Ok((real(models, gpu)?, WRITE_TIMEOUT, None)),
         Some(argument) if argument == "--script" => {}
         Some(argument) if argument == "--wav" => {
             let file = arguments.next().ok_or("--wav needs a file")?;
@@ -172,7 +182,7 @@ pub fn load<E: Error + 'static>(
                     SourceStep::Samples(samples),
                     SourceStep::Silence(2 * SAMPLE_RATE_HZ as usize),
                 ])),
-                ..real(models)?
+                ..real(models, gpu)?
             };
             return Ok((backends, WRITE_TIMEOUT, Some(Console::default())));
         }
@@ -186,6 +196,15 @@ pub fn load<E: Error + 'static>(
     let write_timeout = script
         .write_timeout_ms
         .map_or(WRITE_TIMEOUT, Duration::from_millis);
+    let traits = ModelTraits {
+        device: match (&gpu, script.gpus.first()) {
+            (Gpu::Auto, Some(first)) => first.clone(),
+            (Gpu::Named(name), _) => name.clone(),
+            _ => CPU.into(),
+        },
+        languages: script.languages,
+        vocabulary: !script.no_vocabulary,
+    };
     let mut gates = Gates::default();
     let clock = Arc::new(ManualClock::new());
     let backends = Backends {
@@ -203,15 +222,18 @@ pub fn load<E: Error + 'static>(
             next: script.sessions.iter().map(Session::vad).collect(),
             current: ScriptedVad::new(frame_samples(), &[]),
         }),
-        engine: Box::new(ObservedEngine(
-            ScriptedEngine::new(
+        engine: Box::new(ObservedEngine {
+            engine: ScriptedEngine::new(
                 script
                     .decodes
                     .into_iter()
                     .map(|step| step.build(&mut gates)),
             )
+            .with_traits(traits)
             .with_loads(script.loads.into_iter().map(|step| step.build(&mut gates))),
-        )),
+            gpu,
+            gpus: script.gpus,
+        }),
         clock: clock.clone(),
         models: match script.models {
             Some(scripted) => scripted.replace(models),
@@ -403,18 +425,27 @@ impl Vad for Detector {
     }
 }
 
-struct ObservedEngine(ScriptedEngine);
+struct ObservedEngine {
+    engine: ScriptedEngine,
+    gpu: Gpu,
+    gpus: Vec<String>,
+}
 
 impl Engine for ObservedEngine {
     fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
         observe(&format!("load {}", path.display()));
-        Ok(Box::new(ObservedModel(self.0.load(path)?)))
+        self.gpu.find(&self.gpus)?;
+        Ok(Box::new(ObservedModel(self.engine.load(path)?)))
     }
 }
 
 struct ObservedModel(Box<dyn Model>);
 
 impl Model for ObservedModel {
+    fn traits(&self) -> ModelTraits {
+        self.0.traits()
+    }
+
     fn transcribe(
         &mut self,
         samples: &[f32],
@@ -422,7 +453,9 @@ impl Model for ObservedModel {
         cancel: &CancelToken,
     ) -> Result<String, TranscribeError> {
         let language = options.language.as_deref().unwrap_or("-");
-        observe(&format!("decode {language} {}", samples.len()));
+        let terms = options.vocabulary.join("|");
+        let line = format!("decode {language} {} {terms}", samples.len());
+        observe(line.trim_end());
         self.0.transcribe(samples, options, cancel)
     }
 }

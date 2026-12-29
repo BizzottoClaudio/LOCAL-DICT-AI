@@ -122,6 +122,7 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 - Scelta del microfono: `default_device_is_system_default_at_session_start`; `devices_list_marks_system_default`; `explicit_device_by_id_or_name_is_used`; `explicit_missing_device_exits_5`; `configured_missing_device_falls_back_to_system_default`; `ready_reports_device_in_use`.
 - `rm_loaded_model_unloads_first`; `rm_during_session_is_busy`; `concurrent_pull_same_id_single_writer`; `relative_model_path_resolved_by_cli`; `hash_mismatch_leaves_no_final_file`.
 - `pull_does_not_block_a_session`; `shutdown_during_pull_is_prompt_and_resumable`; `interrupted_pull_is_resumed_by_the_next_one`; `client_that_does_not_read_does_not_hold_its_download`; `setting_the_model_changes_nothing_else`.
+- Lingua, vocabolario e GPU: `language_option_wins_over_the_configuration`; `vocabularies_add_up_with_the_options_first`; `unsupported_vocabulary_is_ignored_and_reported_once`; `unsupported_language_exits_6_and_keeps_the_model`; `language_is_ignored_by_the_models_that_detect_it`; `excessive_vocabularies_exit_2`; `log_has_no_vocabulary_even_when_debugging`; `status_tells_where_the_model_is_loaded`; `missing_gpu_exits_6_and_lists_the_others`.
 - `protocol_version_mismatch_exit_3`; `restart_works_against_older_protocol`.
 - Snapshot dello schema JSON di ogni comando di interrogazione.
 
@@ -133,11 +134,11 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 ### Compilazione del motore reale
 
 - Build con il motore reale (Metal su Mac, CPU su Windows) e un test di fumo senza modello.
-- Settimanale o a richiesta: `windows_vulkan_clean_build` con Vulkan SDK fissato.
+- A richiesta: build Vulkan pulita su Windows con SDK fissato e verificato con hash. Non esegue nulla: i runner non hanno una GPU.
 
 ## Livello 3: modello reale, solo sulle macchine dell'utente
 
-Attivato da `LDICT_REAL_MODELS=<dir>`; lanciato a mano con uno script che salva un report per milestone, su Mac e su PC-HOME (CPU e GPU).
+Attivato da `LDICT_REAL_MODELS=<dir>`, e con una registrazione propria da `LDICT_REAL_WAV=<file.wav>`, obbligatoria dove manca la voce italiana di macOS; lanciato a mano con uno script che salva un report per milestone, su Mac e su PC-HOME (CPU e GPU).
 
 ### Corpus
 

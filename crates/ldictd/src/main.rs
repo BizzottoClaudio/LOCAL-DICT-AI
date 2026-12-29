@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ldict_engine::{DecodeOptions, Engine, LoadError, SystemClock, Vad};
+use ldict_engine::{Engine, Gpu, LoadError, SystemClock, Vad};
 use ldict_ipc::paths::Paths;
 use ldict_ipc::{NativeTransport, Transport};
 use ldict_models::Store;
@@ -61,13 +61,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let config = Config::load(&paths.config)?;
 
     let models = Store::new(paths.data.join("models"));
+    let gpu = config.gpu();
 
     let mut arguments = std::env::args_os().skip(1);
     #[cfg(feature = "scripted")]
     let (backends, write_timeout, console) =
-        scripted::load(&mut arguments, models, |models| backends(&paths, models))?;
+        scripted::load(&mut arguments, models, gpu, |models, gpu| {
+            backends(&paths, models, gpu)
+        })?;
     #[cfg(not(feature = "scripted"))]
-    let (backends, write_timeout) = (backends(&paths, models)?, WRITE_TIMEOUT);
+    let (backends, write_timeout) = (backends(&paths, models, gpu)?, WRITE_TIMEOUT);
     if let Some(argument) = arguments.next() {
         return Err(format!("unexpected argument: {}", argument.display()).into());
     }
@@ -75,9 +78,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let settings = Settings {
         session: config.session(),
         segmenter: config.segmenter(backends.vad.frame_samples()),
-        decode: DecodeOptions {
-            language: Some(config.language),
-        },
+        decode: config.decode(),
         model: config.model,
         config_file: paths.config,
         write_timeout,
@@ -105,13 +106,13 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 /// The real ones, as far as this build has them.
-fn backends(paths: &Paths, models: Store) -> Result<Backends, LoadError> {
+fn backends(paths: &Paths, models: Store, gpu: Gpu) -> Result<Backends, LoadError> {
     let clock = Arc::new(SystemClock::new());
     #[cfg(feature = "microphone")]
     let source = ldict_engine::microphone::Microphone::new(clock.clone());
     #[cfg(not(feature = "microphone"))]
     let source = absent::NoMicrophone;
-    let (engine, vad) = speech(paths)?;
+    let (engine, vad) = speech(paths, gpu)?;
     Ok(Backends {
         source: Box::new(source),
         vad,
@@ -124,13 +125,13 @@ fn backends(paths: &Paths, models: Store) -> Result<Backends, LoadError> {
 type Speech = (Box<dyn Engine>, Box<dyn Vad>);
 
 #[cfg(feature = "transcribe-cpp")]
-fn speech(paths: &Paths) -> Result<Speech, LoadError> {
+fn speech(paths: &Paths, gpu: Gpu) -> Result<Speech, LoadError> {
     use ldict_engine::transcribe::{SileroVad, TranscribeEngine};
     let vad = SileroVad::install(&paths.data.join("models"))?;
-    Ok((Box::new(TranscribeEngine::default()), Box::new(vad)))
+    Ok((Box::new(TranscribeEngine::new(gpu)), Box::new(vad)))
 }
 
 #[cfg(not(feature = "transcribe-cpp"))]
-fn speech(_paths: &Paths) -> Result<Speech, LoadError> {
+fn speech(_paths: &Paths, _gpu: Gpu) -> Result<Speech, LoadError> {
     Ok((Box::new(absent::NoEngine), Box::new(absent::NoVad)))
 }

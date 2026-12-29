@@ -1,5 +1,5 @@
 //! In a static Windows build, transcribe-cpp-sys 0.6.0 names `vulkan-1`
-//! without saying where it is.
+//! without saying where it is. From here it reaches every crate that links it.
 
 use std::env;
 use std::path::Path;

@@ -11,27 +11,80 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Once;
 
-use transcribe_cpp::{Error, RunOptions, Session};
+use transcribe_cpp::{
+    Backend, Device, DeviceType, Error, Feature, ModelOptions, RunOptions, Session,
+};
 
-use crate::{CancelToken, DecodeOptions, Engine, LoadError, Model, TranscribeError};
+use crate::{
+    CPU, CancelToken, DecodeOptions, Engine, Gpu, LoadError, Model, ModelTraits, TranscribeError,
+};
 
 pub use silero::SileroVad;
 
-/// Runs GGUF speech models on the best device that this build supports.
+/// Runs GGUF speech models on a device that this build supports.
 #[derive(Debug, Default)]
-pub struct TranscribeEngine {}
+pub struct TranscribeEngine {
+    gpu: Gpu,
+}
+
+impl TranscribeEngine {
+    /// An engine that uses this GPU.
+    pub fn new(gpu: Gpu) -> Self {
+        Self { gpu }
+    }
+
+    /// What the library has to be asked for.
+    fn device(&self) -> Result<ModelOptions, LoadError> {
+        let mut options = ModelOptions::default();
+        match self.gpu {
+            Gpu::Auto => {}
+            // The same that the automatic choice falls back to.
+            Gpu::Off => options.backend = Backend::CpuAccel,
+            Gpu::Named(_) => {
+                silence();
+                let mut gpus = transcribe_cpp::devices();
+                gpus.retain(is_gpu);
+                let names: Vec<String> = gpus.iter().map(name).collect();
+                options.device = self.gpu.find(&names)?.map(|index| gpus.swap_remove(index));
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn is_gpu(device: &Device) -> bool {
+    matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu)
+}
+
+/// The name that a person knows the device by.
+fn name(device: &Device) -> String {
+    if is_gpu(device) {
+        device.description.trim().into()
+    } else {
+        CPU.into()
+    }
+}
 
 impl Engine for TranscribeEngine {
     fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
+        let options = self.device()?;
         read_ahead(path).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => LoadError::NotFound(path.into()),
             _ => failed(path, error),
         })?;
-        let mut model = open(path).map_err(|error| failed(path, error))?;
-        if model.on_vulkan {
-            model.warm_up().map_err(|error| failed(path, error))?;
-        }
-        Ok(Box::new(model))
+        let model = match open(path, &options) {
+            // The library falls back to the CPU only if the GPU does not work
+            // at all, not if it has no room for the model.
+            Err(Error::OutOfMemory(_) | Error::Backend(_)) if self.gpu == Gpu::Auto => {
+                let options = ModelOptions {
+                    backend: Backend::CpuAccel,
+                    ..options
+                };
+                open(path, &options)
+            }
+            model => model,
+        };
+        Ok(Box::new(model.map_err(|error| failed(path, error))?))
     }
 }
 
@@ -58,23 +111,33 @@ fn read_ahead(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn open(path: &Path) -> transcribe_cpp::Result<TranscribeModel> {
+/// Loads a model and makes it ready.
+fn open(path: &Path, options: &ModelOptions) -> transcribe_cpp::Result<TranscribeModel> {
     silence();
-    let model = transcribe_cpp::Model::load(path)?;
-    Ok(TranscribeModel {
+    let model = transcribe_cpp::Model::load_with(path, options)?;
+    let languages = model.capabilities()?.languages;
+    // Parakeet always detects the language, but refuses one that it does not
+    // know. A model without a list accepts anything.
+    let ignores_language = model.arch() == "parakeet" || languages.is_empty();
+    let device = model.device()?;
+    let mut opened = TranscribeModel {
         session: model.session()?,
-        detects_language: model.arch() == "parakeet",
-        on_vulkan: model.device()?.kind == "vulkan",
-    })
+        traits: ModelTraits {
+            device: name(&device),
+            languages: (!ignores_language).then_some(languages),
+            vocabulary: model.supports(Feature::Vocabulary),
+        },
+    };
+    if device.kind == "vulkan" {
+        opened.warm_up()?;
+    }
+    Ok(opened)
 }
 
 struct TranscribeModel {
     /// Keeps the model in memory.
     session: Session,
-    /// Always, whatever the options say. These models still refuse a language
-    /// that they do not know.
-    detects_language: bool,
-    on_vulkan: bool,
+    traits: ModelTraits,
 }
 
 impl TranscribeModel {
@@ -83,15 +146,25 @@ impl TranscribeModel {
     /// the user is still speaking. Metal compiles them when the voice detector
     /// starts the library, and its first decode is only 0.3 seconds slower.
     fn warm_up(&mut self) -> transcribe_cpp::Result<()> {
-        let second = [0.0; ldict_proto::SAMPLE_RATE_HZ as usize];
-        match self.session.run(&second, &RunOptions::default()) {
-            Err(Error::OutputTruncated { .. } | Error::OutputRepetition { .. }) => Ok(()),
-            outcome => outcome.map(drop),
+        // Parakeet and Qwen3-ASR use other shaders for a short segment than
+        // for a long one. After these two any other length finds its own, or
+        // takes half a second more, once.
+        for seconds in [1, 15] {
+            let silence = vec![0.0; seconds * ldict_proto::SAMPLE_RATE_HZ as usize];
+            match self.session.run(&silence, &RunOptions::default()) {
+                Ok(_) | Err(Error::OutputTruncated { .. } | Error::OutputRepetition { .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
+        Ok(())
     }
 }
 
 impl Model for TranscribeModel {
+    fn traits(&self) -> ModelTraits {
+        self.traits.clone()
+    }
+
     fn transcribe(
         &mut self,
         samples: &[f32],
@@ -103,8 +176,11 @@ impl Model for TranscribeModel {
         cancel.on_cancel(move || native.cancel());
 
         let mut run = RunOptions::default();
-        if !self.detects_language {
+        if self.traits.languages.is_some() {
             run.language.clone_from(&options.language);
+        }
+        if self.traits.vocabulary {
+            run.vocabulary.clone_from(&options.vocabulary);
         }
         let text = match self.session.run(samples, &run) {
             Ok(transcript) => transcript.text,
@@ -121,13 +197,6 @@ impl Model for TranscribeModel {
                     ..
                 },
             ) => transcript.text,
-            // The only thing in the options that a model can refuse.
-            Err(Error::Unsupported(_)) if run.language.is_some() => {
-                let language = run.language.unwrap_or_default();
-                return Err(TranscribeError::Failed(format!(
-                    "the model does not support the language {language:?}"
-                )));
-            }
             // `Display`, because `Debug` includes partial transcripts.
             Err(error) => return Err(TranscribeError::Failed(error.to_string())),
         };

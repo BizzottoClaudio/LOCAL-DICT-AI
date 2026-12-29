@@ -5,7 +5,7 @@
 //!
 //! | Request | Replies | Terminal |
 //! |---|---|---|
-//! | `Listen` | `Event`, any number | `Event(End)` |
+//! | `Listen` | `Event`, any number; `Warning` | `Event(End)` |
 //! | `Stop`, `Cancel` | | `Done` |
 //! | `Status` | | `Status` |
 //! | `ListModels` | | `Models` |
@@ -81,6 +81,11 @@ pub struct ListenRequest {
     pub keep_keyword: bool,
     /// Id in the catalog, or absolute path of a GGUF file.
     pub model: Option<String>,
+    /// Code of the spoken language. The models that detect it ignore it.
+    pub language: Option<String>,
+    /// Terms to prefer, the most important first. Those of the configuration
+    /// are added to them.
+    pub vocabulary: Vec<String>,
     /// Maximum duration of the session, in milliseconds of audio.
     pub max_duration_ms: Option<NonZeroU64>,
     /// End the session if nobody speaks for this long, in milliseconds of
@@ -94,6 +99,11 @@ pub struct ListenRequest {
 pub enum Reply {
     /// Something happened in the session of this `listen`.
     Event(ListenEvent),
+    /// Something in the request has no effect. The command goes on.
+    Warning {
+        /// Explanation for a person.
+        message: String,
+    },
     /// The command was accepted. For `stop` the text may still be on its way
     /// to the caller of `listen`.
     Done,
@@ -119,6 +129,8 @@ pub struct StatusReport {
     pub session: Option<SessionStatus>,
     /// Whether a model is in memory.
     pub model: ModelState,
+    /// Where the model runs: `CPU` or the name of a GPU. Only if it is loaded.
+    pub model_device: Option<String>,
 }
 
 /// The session in progress.

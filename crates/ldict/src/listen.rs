@@ -64,6 +64,10 @@ fn converse(
                 }
                 continue;
             }
+            Ok(Reply::Warning { message }) => {
+                diagnose(message);
+                continue;
+            }
             Ok(Reply::Error {
                 error_kind,
                 message,

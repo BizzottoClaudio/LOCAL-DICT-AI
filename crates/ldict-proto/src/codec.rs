@@ -4,7 +4,7 @@
 //! A message is one line of UTF-8 JSON ending in `\n`:
 //!
 //! ```json
-//! {"v":2,"body":{"command":"status"}}
+//! {"v":3,"body":{"command":"status"}}
 //! ```
 //!
 //! `v` is the [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION) of the sender. It
@@ -258,17 +258,20 @@ mod tests {
             vec(text(), 0..3),
             any::<bool>(),
             option::of(text()),
+            vec(text(), 0..3),
             duration(),
             duration(),
         )
             .prop_map(
-                |(session_id, client_pid, stop_keywords, keep_keyword, model, max, no_speech)| {
+                |(session_id, client_pid, stop_keywords, flag, model, terms, max, no_speech)| {
                     Request::Listen(ListenRequest {
                         session_id,
                         client_pid,
                         stop_keywords,
-                        keep_keyword,
+                        keep_keyword: flag,
+                        language: model.clone(),
                         model,
+                        vocabulary: terms,
                         max_duration_ms: max,
                         no_speech_timeout_ms: no_speech,
                     })
@@ -364,10 +367,14 @@ mod tests {
             Just(Reply::Done),
             vec(model_info(), 0..3).prop_map(Reply::Models),
             progress().prop_map(Reply::Pull),
-            option::of(session).prop_map(|session| Reply::Status(StatusReport {
-                session,
-                model: ModelState::Loading,
-            })),
+            (option::of(session), option::of(text())).prop_map(|(session, model_device)| {
+                Reply::Status(StatusReport {
+                    session,
+                    model: ModelState::Loading,
+                    model_device,
+                })
+            }),
+            text().prop_map(|message| Reply::Warning { message }),
             (error_kind(), text()).prop_map(|(error_kind, message)| Reply::Error {
                 error_kind,
                 message
@@ -425,7 +432,7 @@ mod tests {
     fn wire_form_is_the_documented_one() {
         assert_eq!(
             encode(&Request::Status),
-            b"{\"v\":2,\"body\":{\"command\":\"status\"}}\n"
+            b"{\"v\":3,\"body\":{\"command\":\"status\"}}\n"
         );
     }
 
@@ -472,8 +479,8 @@ mod tests {
         for (line, peer) in [
             (r#"{"v":1,"body":{"command":"status"}}"#, 1),
             (
-                r#"{"v":3,"body":{"command":"unheard of","x":[1.5,null]}}"#,
-                3,
+                r#"{"v":2,"body":{"command":"unheard of","x":[1.5,null]}}"#,
+                2,
             ),
             (r#"{"v":0,"body":"text"}"#, 0),
             (r#"{"extra":{"v":1},"body":[],"v":4294967295}"#, u32::MAX),
@@ -487,13 +494,13 @@ mod tests {
         }
         // Deeper than what serde_json would parse.
         let deep = format!(
-            r#"{{"v":3,"body":{}{}}}"#,
+            r#"{{"v":2,"body":{}{}}}"#,
             "[".repeat(9999),
             "]".repeat(9999)
         );
         assert_eq!(
             decode_line(&deep),
-            Err(DecodeError::VersionMismatch { peer: 3 })
+            Err(DecodeError::VersionMismatch { peer: 2 })
         );
     }
 
@@ -507,8 +514,8 @@ mod tests {
             r#"{"v":-1,"body":{"command":"status"}}"#,
             r#"{"v":"1","body":{"command":"status"}}"#,
             r#"{"v":4294967296,"body":{"command":"status"}}"#,
-            r#"{"v":2}"#,
-            r#"{"v":2,"body":{"command":"status"}} {}"#,
+            r#"{"v":3}"#,
+            r#"{"v":3,"body":{"command":"status"}} {}"#,
         ] {
             let result = decode_line(line);
             assert!(
@@ -544,7 +551,7 @@ mod tests {
             .collect();
         lines.push(json!({ "v": SECRET }).to_string().into_bytes());
         lines.push(SECRET.into());
-        lines.push(format!(r#"{{"v":2,"body":"{SECRET}"#).into_bytes());
+        lines.push(format!(r#"{{"v":3,"body":"{SECRET}"#).into_bytes());
         lines.push([SECRET.as_bytes(), b"\xff"].concat());
 
         fn check<T: DeserializeOwned + fmt::Debug>(line: &[u8]) {

@@ -11,7 +11,7 @@ use ldict_engine::scripted::{
     ScriptedVad, SourceProbe, SourceStep,
 };
 use ldict_engine::{
-    AudioSink, CancelToken, Capture, LoadError, Model as LoadedModel, OpenError, TranscribeError,
+    AudioSink, CPU, CancelToken, Capture, LoadError, Model as Loadable, OpenError, TranscribeError,
     VadError,
 };
 use ldict_ipc::memory::MemoryTransport;
@@ -174,6 +174,8 @@ fn listen_request() -> ListenRequest {
         stop_keywords: vec!["fine dettatura".into()],
         keep_keyword: false,
         model: None,
+        language: None,
+        vocabulary: Vec::new(),
         max_duration_ms: None,
         no_speech_timeout_ms: None,
     }
@@ -436,10 +438,10 @@ struct Fragile {
     fragile: bool,
 }
 
-struct FragileModel(Box<dyn LoadedModel>);
+struct FragileModel(Box<dyn Loadable>);
 
 impl Engine for Fragile {
-    fn load(&mut self, path: &Path) -> Result<Box<dyn LoadedModel>, LoadError> {
+    fn load(&mut self, path: &Path) -> Result<Box<dyn Loadable>, LoadError> {
         let model = self.inner.load(path)?;
         if std::mem::take(&mut self.fragile) {
             return Ok(Box::new(FragileModel(model)));
@@ -448,7 +450,11 @@ impl Engine for Fragile {
     }
 }
 
-impl LoadedModel for FragileModel {
+impl Loadable for FragileModel {
+    fn traits(&self) -> ModelTraits {
+        self.0.traits()
+    }
+
     fn transcribe(
         &mut self,
         samples: &[f32],
@@ -817,7 +823,7 @@ struct WatchedModel {
 }
 
 impl Engine for Watching {
-    fn load(&mut self, path: &Path) -> Result<Box<dyn LoadedModel>, LoadError> {
+    fn load(&mut self, path: &Path) -> Result<Box<dyn Loadable>, LoadError> {
         Ok(Box::new(WatchedModel {
             file: path.into(),
             unloaded: self.0.clone(),
@@ -825,7 +831,15 @@ impl Engine for Watching {
     }
 }
 
-impl LoadedModel for WatchedModel {
+impl Loadable for WatchedModel {
+    fn traits(&self) -> ModelTraits {
+        ModelTraits {
+            device: CPU.into(),
+            languages: None,
+            vocabulary: true,
+        }
+    }
+
     fn transcribe(
         &mut self,
         _samples: &[f32],

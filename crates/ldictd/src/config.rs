@@ -8,13 +8,18 @@ use std::time::Duration;
 
 use ldict_core::segmenter::{Segmenter, SegmenterConfig};
 use ldict_core::session::SessionConfig;
-use serde::Deserialize;
+use ldict_engine::{DecodeOptions, Gpu};
+use ldict_proto::options::{check_language, check_vocabulary};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer};
 
 /// The contents of `config.toml`. Every key is optional.
 ///
 /// ```toml
 /// model = "parakeet-tdt-0.6b-v3"
 /// language = "it"
+/// vocabulary = ["pull request", "Kubernetes"]
+/// gpu = "NVIDIA GeForce RTX 5070"
 /// silence_ms = 600
 /// max_duration_s = 300
 /// ```
@@ -25,8 +30,15 @@ pub struct Config {
     /// Model of the sessions that do not choose one: its id in the catalog, or
     /// the absolute path of a GGUF file.
     pub model: Option<String>,
-    /// ISO 639 code of the spoken language.
+    /// ISO 639 code of the spoken language, for the sessions that do not choose
+    /// one.
     pub language: String,
+    /// Terms to prefer in every session.
+    #[serde(deserialize_with = "terms")]
+    pub vocabulary: Vec<String>,
+    /// Name of the GPU to use, or `off` for none. Without a value the choice is
+    /// automatic.
+    pub gpu: Option<String>,
     /// Silence that closes a segment. Without a value, the default of the
     /// segmenter.
     pub silence_ms: Option<u32>,
@@ -39,10 +51,44 @@ impl Default for Config {
         Self {
             model: None,
             language: "it".into(),
+            vocabulary: Vec::new(),
+            gpu: None,
             silence_ms: None,
             max_duration_s: None,
         }
     }
+}
+
+/// Like the default, but without quoting what it finds.
+fn terms<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    let terms = match toml::Value::deserialize(input)? {
+        toml::Value::Array(terms) => terms,
+        _ => return Err(D::Error::custom("`vocabulary` is not a list")),
+    };
+    let term = |term| match term {
+        toml::Value::String(term) => Ok(term),
+        _ => Err(D::Error::custom("`vocabulary` is not a list of strings")),
+    };
+    terms.into_iter().map(term).collect()
+}
+
+/// Describes an error without the lines of the file, which can contain the
+/// vocabulary: it ends up in the log.
+fn explain(text: &str, error: &toml::de::Error) -> String {
+    let Some(span) = error.span() else {
+        return error.message().into();
+    };
+    let before = text.get(..span.start).unwrap_or(text);
+    let number = before.matches('\n').count();
+    let line = text.lines().nth(number).unwrap_or_default();
+    let key = line.split_once('=').map_or("", |(key, _)| key.trim());
+    let is_key = |c: char| c.is_ascii_lowercase() || c == '_';
+    let key = if !key.is_empty() && key.chars().all(is_key) {
+        format!(", `{key}`")
+    } else {
+        String::new()
+    };
+    format!("line {}{key}: {}", number + 1, error.message())
 }
 
 /// The configuration file cannot be used.
@@ -70,7 +116,7 @@ impl Config {
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|error| error.to_string())?;
+        let config: Self = toml::from_str(text).map_err(|error| explain(text, &error))?;
         if let Some(model) = &config.model
             && ldict_models::find(model).is_none()
             && !Path::new(model).is_absolute()
@@ -79,15 +125,8 @@ impl Config {
                 "`model` is neither the id of a model nor an absolute path: {model}"
             ));
         }
-        let is_code = |code: &str| {
-            (2..=3).contains(&code.len()) && code.bytes().all(|byte| byte.is_ascii_lowercase())
-        };
-        if !is_code(&config.language) {
-            return Err(format!(
-                "`language` is not a language code such as \"it\": {:?}",
-                config.language
-            ));
-        }
+        check_language(&config.language).map_err(|error| format!("`language`: {error}"))?;
+        check_vocabulary(&config.vocabulary).map_err(|error| format!("`vocabulary`: {error}"))?;
         // The frame size has no influence on what is a valid silence, as long
         // as it is a realistic one.
         Segmenter::new(config.segmenter(512)).map_err(|error| error.to_string())?;
@@ -100,6 +139,23 @@ impl Config {
         SegmenterConfig {
             silence_ms: self.silence_ms.unwrap_or(defaults.silence_ms),
             ..defaults
+        }
+    }
+
+    /// The options of the sessions that choose none.
+    pub fn decode(&self) -> DecodeOptions {
+        DecodeOptions {
+            language: Some(self.language.clone()),
+            vocabulary: self.vocabulary.clone(),
+        }
+    }
+
+    /// The GPU to use.
+    pub fn gpu(&self) -> Gpu {
+        match &self.gpu {
+            None => Gpu::Auto,
+            Some(name) if name == "off" => Gpu::Off,
+            Some(name) => Gpu::Named(name.clone()),
         }
     }
 
@@ -162,7 +218,7 @@ fn with_model(text: &str, id: &str) -> Result<String, String> {
     }
 
     Config::parse(text)?;
-    let place: Place = toml::from_str(text).map_err(|error| error.to_string())?;
+    let place: Place = toml::from_str(text).map_err(|error| explain(text, &error))?;
     let mut text = text.to_owned();
     if let Some(model) = place.model {
         text.replace_range(model.span(), &format!("\"{id}\""));
@@ -317,11 +373,15 @@ mod tests {
             "/models/a.gguf"
         };
         let config = Config::parse(&format!(
-            "model = '{model}'\nlanguage = 'en'\nsilence_ms = 700\nmax_duration_s = 60"
+            "model = '{model}'\nlanguage = 'en'\nsilence_ms = 700\nmax_duration_s = 60\n\
+             vocabulary = ['pull request', 'Rust']\ngpu = 'Radeon'"
         ))
         .unwrap();
         assert_eq!(config.model, Some(model.into()));
-        assert_eq!(config.language, "en");
+        let decode = config.decode();
+        assert_eq!(decode.language.as_deref(), Some("en"));
+        assert_eq!(decode.vocabulary, ["pull request", "Rust"]);
+        assert_eq!(config.gpu(), Gpu::Named("Radeon".into()));
         assert_eq!(config.segmenter(512).silence_ms, 700);
         assert_eq!(
             config.session().default_max_duration,
@@ -341,11 +401,38 @@ mod tests {
             ("model = 'relative.gguf'", "model"),
             ("language = ''", "language"),
             ("language = 'italiano'", "language"),
-            ("model", "model"),
+            ("vocabulary = 'Rust'", "vocabulary"),
+            ("vocabulary = ['']", "vocabulary"),
+            ("gpu = false", "gpu"),
+            ("language = 'it'\nmodel", "line 2"),
         ] {
             let error = Config::parse(text).unwrap_err();
             assert!(error.contains(named), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn errors_do_not_quote_the_vocabulary() {
+        for vocabulary in [
+            "'segretissimo'",
+            "['segretissimo', 3]",
+            "['segretissimo' 'altro']",
+            "[\n  'a=segretissimo',\n  segretissimo\n]",
+            "['segretissimo'",
+            "['segretissimo\\q', \"segretissimo\\q\"]",
+            "['<segretissimo>']",
+            "{ segretissimo = 1 }",
+        ] {
+            let error = Config::parse(&format!("vocabulary = {vocabulary}")).unwrap_err();
+            assert!(!error.contains("segretissimo"), "{vocabulary}: {error}");
+        }
+    }
+
+    #[test]
+    fn gpu_is_automatic_unless_chosen() {
+        let gpu = |text| Config::parse(text).unwrap().gpu();
+        assert_eq!(gpu(""), Gpu::Auto);
+        assert_eq!(gpu("gpu = 'off'"), Gpu::Off);
     }
 
     #[test]

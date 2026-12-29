@@ -40,7 +40,7 @@ Tutti gli eseguibili richiedono anche il runtime Visual C++.
 
 | Problema | Rimedio |
 |---|---|
-| Vulkan: `LNK1181: cannot open input file 'vulkan-1.lib'`. La build statica nomina la libreria ma non dice dove si trova | `build.rs` del nostro crate aggiunge `%VULKAN_SDK%\Lib`. **Servirà identico in `ldictd`** |
+| Vulkan: `LNK1181: cannot open input file 'vulkan-1.lib'`. La build statica nomina la libreria ma non dice dove si trova | `build.rs` del nostro crate aggiunge `%VULKAN_SDK%\Lib`. Nel prodotto è in `ldict-engine` |
 | CUDA: 85 simboli non risolti. Il manifest di link non elenca le librerie CUDA ([#79](https://github.com/handy-computer/transcribe.cpp/issues/79)) | `build.rs` aggiunge `cudart`, `cublas`, `cublasLt`, `cuda` |
 | CUDA: `unsupported Microsoft Visual Studio version`. Con due toolkit, CMake unisce nvcc 12.9 agli header della 12.1 | Fissare `CUDAToolkit_ROOT` e mettere `v12.9\bin` in testa al `PATH` |
 | CUDA: `The CUDA Toolkit v12.9 directory '' does not exist` | La shell era precedente all'installazione: aprirne una nuova |
@@ -189,7 +189,7 @@ python scripts/summarize.py $SPIKE_DATA/results
 ```
 
 - `measure.sh <cpu|vulkan|cuda> <bench|cold|idle|cancel|cycles> <parakeet|small|turbo|qwen>`. Per CUDA serve `v12.9\bin` nel `PATH`. `RUNS` e `CYCLES` cambiano il numero di ripetizioni.
-- Il primo uso in assoluto si ripete copiando l'eseguibile con un nome nuovo.
+- Il primo uso in assoluto si ripete copiando l'eseguibile con un nome nuovo, o indicando al driver una cache vuota con `__GL_SHADER_DISK_CACHE_PATH`.
 - Installazione degli SDK, da PowerShell:
 
 ```powershell
@@ -197,3 +197,81 @@ winget install --id KhronosGroup.VulkanSDK -e -v 1.4.350.0 --override "--root C:
 # Solo per confrontare CUDA; non serve al prodotto. Chiede la conferma UAC.
 winget install --id Nvidia.CUDA -e -v 12.9 --override "-s -n nvcc_12.9 cudart_12.9 cublas_12.9 cublas_dev_12.9 nvml_dev_12.9 thrust_12.9 visual_studio_integration_12.9"
 ```
+
+## Attraverso il daemon
+
+Misure del 2026-12-29 per la spec 13, stessa macchina e stesso driver: `ldictd` e `ldict` in release, feature `vulkan`, audio da WAV. I tempi sono quelli che il daemon scrive nel log. Le applicazioni dell'utente erano aperte e occupavano 1,8 GB di memoria video.
+
+### Riscaldamento e tempi
+
+Un brano FLEURS che il segmentatore lascia intero, 14,7 s di audio. Il caricamento comprende il riscaldamento. Millisecondi.
+
+| Modello | Cache shader vuota: caricamento | prima decodifica | Cache piena: caricamento | prima decodifica | A regime, mediana | p95 |
+|---|---|---|---|---|---|---|
+| Parakeet v3 | 16.883 | 105 | 1.052-1.365 | 102-108 | 105 | 111 |
+| Whisper Small | 11.482 | 113 | 582-591 | 115-119 | 129 | 168 |
+| Whisper Large v3 Turbo | 9.881 | 147 | 1.233-1.292 | 150-151 | 178 | 183 |
+| Qwen3-ASR 1.7B | 17.620 | 352 | 2.505-2.619 | 278-279 | 300 | 305 |
+
+Un processo a cache vuota, tre a cache piena, 20 decodifiche a regime. File del modello nella cache di Windows.
+
+**Il riscaldamento con un solo secondo di silenzio non bastava.** Parakeet e Qwen3-ASR usano shader diversi per i segmenti lunghi, che venivano compilati alla prima decodifica vera:
+
+| Modello, cache vuota | Riscaldamento con 1 s | Prima decodifica vera (15 s) |
+|---|---|---|
+| Parakeet v3 | 2.583 | 13.397 |
+| Whisper Small | 11.466 | 107 |
+| Whisper Large v3 Turbo | 8.647 | 145 |
+| Qwen3-ASR 1.7B | 5.522 | 9.653 |
+
+Ora si riscalda con 1 s e poi con 15 s. Resta scoperto, una volta sola, fino a mezzo secondo per lunghezze intermedie (2 e 4 s). A cache piena i 15 s in più costano 50-100 ms per caricamento.
+
+La cache vuota si ottiene per il solo processo con `__GL_SHADER_DISK_CACHE_PATH`, che questo driver rispetta anche su Windows: quella di sistema non è stata toccata.
+
+### Memoria su 50 cicli carica, trascrivi, scarica
+
+Memoria video dedicata del processo, dai contatori di Windows, in MiB. Trascrizione identica in tutti i cicli.
+
+| Modello | Con il modello, ciclo 1 -> 50 | Scaricato, ciclo 1 -> 50 | Impegnata in RAM dopo lo scaricamento, 1 -> 50 |
+|---|---|---|---|
+| Parakeet v3 | 737 -> 1822 | 28 -> 1113 | 359 -> 1550 |
+| Whisper Small | 402 -> 505 | 57 -> 159 | 368 -> 333 |
+| Whisper Large v3 Turbo | 975 -> 1077 | 59 -> 161 | 363 -> 397 |
+| Qwen3-ASR 1.7B | 2387 -> 2480 | 75 -> 167 | 217 -> 602 |
+
+Conferma lo spike: cresce a gradini, non a ogni ciclo, e con Parakeet supera 1 GB. In un giro da 200 si è fermata a 1.176 MiB al ciclo 43 e non è più salita; la RAM impegnata si è fermata a circa 1,6 GB.
+
+### Scelta della GPU
+
+| Prova | Esito |
+|---|---|
+| Nessuna chiave `gpu` | `NVIDIA GeForce RTX 5070` |
+| `gpu = "off"` | `CPU` |
+| Nome della GPU | Quella GPU |
+| Nome inesistente | Exit 6, con l'elenco |
+| Automatica, nessuna GPU visibile (`GGML_VK_VISIBLE_DEVICES=9`) | Ripiega su CPU da sé |
+| Automatica, memoria video che non basta (simulata con `GGML_VK_FORCE_MAX_BUFFER_SIZE`) | La libreria dà errore; `ldict-engine` riprova su CPU, e riesce |
+
+### Che cosa fa il vocabolario
+
+Tutte e tre le famiglie lo dichiarano. Sette brani FLEURS, ognuno con il nome proprio o il termine che contiene (Jamie Siminoff, Kashiwazaki Kariwa, Maciej Krezel, Robin Uthappa, Wi-Fi, Kundalini Yoga, Kruger National Park) e poi con tre termini estranei (Kubernetes, pull request, deploy).
+
+| Modello | Meccanismo in transcribe.cpp | Sbagliati senza | Corretti con | Termini estranei |
+|---|---|---|---|---|
+| Parakeet v3 | Alza la probabilità dei token di un termine già iniziato | 5 | **0**: «Robin Tappa» diventa «Robin Utah» | Testo identico |
+| Whisper Small | Termini nel prompt, al posto del testo precedente; 223 token al massimo, gli ultimi si perdono | 4 | 3, più il solo cognome Krezel | Mai nel testo; cambia qualche parola altrove, anche in peggio («Adetto») |
+| Whisper Large v3 Turbo | Come sopra | 4 | 3, più il solo cognome Krezel | Mai nel testo; cambia una virgola |
+| Qwen3-ASR 1.7B | Termini nel messaggio di sistema | 1 | Il solo cognome Krezel | Mai nel testo; cambia qualche parola altrove |
+
+- Il vocabolario serve a Whisper. Qwen3-ASR ne ha poco bisogno. **Con Parakeet, il modello delle guide, non ci si può contare.**
+- Sono sette brani soli, di una voce che legge: indicano la direzione, non una percentuale. Non è provato con l'italiano misto a inglese dell'utente, né con elenchi vicini al limite.
+- Un termine con un token di controllo (`<|it|>`) fa fallire la decodifica: per questo `<`, `>`, `[`, `]` sono rifiutati prima.
+
+### Ripetere
+
+```sh
+cargo build --release --features ldictd/vulkan,ldictd/scripted
+python spikes/runtime/scripts/daemon.py bench <modello.gguf> "quello militare" 10495458855085781871.wav   # oppure cycles
+```
+
+Il WAV va chiuso dalla keyword: quel brano finisce così. I confronti sul vocabolario e sul riscaldamento a 1 s vengono da un programma di prova non conservato, che chiamava `transcribe-cpp` direttamente.

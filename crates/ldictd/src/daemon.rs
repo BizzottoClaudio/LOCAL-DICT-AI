@@ -16,7 +16,12 @@
 //! whatever the engine is doing.
 //!
 //! The control thread keeps no state of its own about sessions or model: only
-//! the channels and buffers that the numbers used by the machine stand for.
+//! the channels and buffers that the numbers used by the machine stand for, and
+//! what the engine told about the model, which the machine does not need.
+//!
+//! Whether a model supports the options of a session is known only when it is
+//! loaded. A session that turns out to be impossible is refused then: the
+//! client gets its [`End`], and for the machine it is a client that is gone.
 
 mod audio;
 mod clients;
@@ -30,21 +35,22 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ldict_core::matcher::StopMatcher;
 use ldict_core::segmenter::SegmenterConfig;
-use ldict_core::session::{ClientId, Effect, Input, Listen, Machine, RunId, SessionConfig};
-use ldict_engine::{AudioSource, Clock, DecodeOptions, Engine, Vad};
+use ldict_core::session::{ClientId, Effect, Input, Listen, LoadId, Machine, RunId, SessionConfig};
+use ldict_engine::{AudioSource, Clock, DecodeOptions, Engine, ModelTraits, Vad};
 use ldict_ipc::{Connection, ConnectionWriter, Listener};
 use ldict_models::{Model, Store};
+use ldict_proto::options::{check_language, check_vocabulary};
 use ldict_proto::{
-    End, ErrorKind, ListenEvent, ListenRequest, Reply, Request, SessionStatus, StatusReport,
-    StopReason,
+    End, ErrorKind, ListenEvent, ListenRequest, ModelState, Reply, Request, SessionStatus,
+    StatusReport, StopReason,
 };
 
 use crate::config;
@@ -79,6 +85,8 @@ pub struct Settings {
     pub session: SessionConfig,
     /// Its `frame_samples` must be the one of [`Backends::vad`].
     pub segmenter: SegmenterConfig,
+    /// The language of the sessions that do not choose one, and the terms
+    /// added to those of every session.
     pub decode: DecodeOptions,
     /// Model of the sessions that do not choose one: an id or a path, as in
     /// the configuration.
@@ -105,6 +113,11 @@ enum Message {
     ClientGone(ClientId),
     /// The outcome of an effect.
     Input(Input),
+    /// The outcome of a load that succeeded.
+    ModelLoaded {
+        load: LoadId,
+        model: LoadedModel,
+    },
     /// A reply prepared by another thread.
     Answer {
         client: ClientId,
@@ -114,6 +127,12 @@ enum Message {
     /// daemon is shutting down.
     AcceptEnded(io::Result<()>),
     Shutdown,
+}
+
+/// What the engine tells about a model that it loaded.
+struct LoadedModel {
+    path: PathBuf,
+    traits: ModelTraits,
 }
 
 /// Asks the daemon to shut down, from any thread.
@@ -185,12 +204,7 @@ impl Daemon {
         spawn("audio", &busy, move || worker.run(&commands))?;
 
         let (engine_queue, commands) = mpsc::channel();
-        let worker = EngineWorker::new(
-            engine,
-            settings.decode.clone(),
-            models.clone(),
-            inbox.clone(),
-        );
+        let worker = EngineWorker::new(engine, models.clone(), inbox.clone());
         spawn("engine", &busy, move || worker.run(&commands))?;
 
         let stopping = Arc::new(AtomicBool::new(false));
@@ -211,6 +225,8 @@ impl Daemon {
             silent: HashSet::new(),
             clients: HashMap::new(),
             runs: HashMap::new(),
+            loaded: None,
+            unchecked: None,
             pulls: HashMap::new(),
             busy,
         };
@@ -266,10 +282,23 @@ struct Control {
     clients: HashMap<ClientId, Sender<Reply>>,
     /// What `OpenAudio` created and `Release` will free.
     runs: HashMap<RunId, Arc<RunData>>,
+    /// The last model that was loaded. The machine knows whether it still is.
+    loaded: Option<LoadedModel>,
+    /// The last session that started before its model was loaded, until it is.
+    /// It may be over.
+    unchecked: Option<Unchecked>,
     /// The downloads whose thread has not ended, each with who asked for it.
     pulls: HashMap<ClientId, Pull>,
     /// For the threads that write to the clients and those that download.
     busy: Sender<()>,
+}
+
+/// A session whose options could not be compared with the model yet.
+struct Unchecked {
+    client: ClientId,
+    model: PathBuf,
+    /// Weak, so as not to keep the audio of a session that is over.
+    data: Weak<RunData>,
 }
 
 impl Control {
@@ -361,6 +390,11 @@ impl Control {
                 self.input(Input::ClientGone { client });
             }
             Message::Input(input) => self.input(input),
+            Message::ModelLoaded { load, model } => {
+                self.check_waiting_session(&model);
+                self.loaded = Some(model);
+                self.input(Input::ModelLoaded { load });
+            }
             Message::Answer { client, reply } => self.reply(client, reply),
             Message::AcceptEnded(_) => self.accepting = false,
             Message::Shutdown => {}
@@ -386,14 +420,8 @@ impl Control {
     fn request(&mut self, client: ClientId, request: Request) {
         match request {
             Request::Listen(request) => match self.prepare(client, request) {
-                Ok((listen, matcher)) => self.listen(listen, matcher),
-                Err(refusal) => {
-                    let end = End {
-                        text: String::new(),
-                        reason: refusal.into(),
-                    };
-                    self.reply(client, Reply::Event(ListenEvent::End(end)));
-                }
+                Ok((listen, data)) => self.listen(listen, data),
+                Err(refusal) => self.refuse(client, refusal),
             },
             Request::Stop { session_id } => self.input(Input::Stop { client, session_id }),
             Request::Cancel { session_id } => self.input(Input::Cancel { client, session_id }),
@@ -495,14 +523,84 @@ impl Control {
         Ok(known.map_or_else(|| path.into(), |model| self.models.path(model)))
     }
 
+    /// Answers a `listen` that has not produced any text.
+    fn refuse(&mut self, client: ClientId, refusal: Refusal) {
+        let end = End {
+            text: String::new(),
+            reason: refusal.into(),
+        };
+        self.reply(client, Reply::Event(ListenEvent::End(end)));
+    }
+
+    /// The model in memory, if it is this one.
+    fn in_memory(&self, path: &Path) -> Option<&ModelTraits> {
+        let model = self.loaded.as_ref()?;
+        let is_loaded = self.machine.snapshot().model == ModelState::Loaded;
+        (is_loaded && model.path == path).then_some(&model.traits)
+    }
+
+    /// Compares the options of the session that was waiting for this model
+    /// with what the model supports, unless the session is over.
+    fn check_waiting_session(&mut self, model: &LoadedModel) {
+        let waiting = self
+            .unchecked
+            .take_if(|waiting| waiting.model == model.path);
+        let Some(Unchecked { client, data, .. }) = waiting else {
+            return;
+        };
+        let Some(data) = data.upgrade() else {
+            return;
+        };
+        if let Err(refusal) = require_language(&model.traits, data.options()) {
+            self.refuse(client, refusal);
+            self.input(Input::ClientGone { client });
+        } else {
+            self.warn_about_vocabulary(client, &model.traits, data.options());
+        }
+    }
+
+    fn warn_about_vocabulary(
+        &mut self,
+        client: ClientId,
+        traits: &ModelTraits,
+        options: &DecodeOptions,
+    ) {
+        if !traits.vocabulary && !options.vocabulary.is_empty() {
+            let message = "the model does not support a vocabulary, which is ignored".into();
+            self.reply(client, Reply::Warning { message });
+        }
+    }
+
+    /// The options of a session: its own and those of the configuration.
+    fn options(&self, request: &mut ListenRequest) -> Result<DecodeOptions, Refusal> {
+        let configured = &self.settings.decode;
+        let language = request.language.take().or(configured.language.clone());
+        let mut vocabulary = std::mem::take(&mut request.vocabulary);
+        for term in &configured.vocabulary {
+            if !vocabulary.contains(term) {
+                vocabulary.push(term.clone());
+            }
+        }
+        language
+            .as_deref()
+            .map_or(Ok(()), check_language)
+            .and_then(|()| check_vocabulary(&vocabulary))
+            .map_err(|error| Refusal::new(ErrorKind::Usage, error.to_string()))?;
+        Ok(DecodeOptions {
+            language,
+            vocabulary,
+        })
+    }
+
     /// Validates the arguments of a `listen`.
     fn prepare(
         &self,
         client: ClientId,
-        request: ListenRequest,
-    ) -> Result<(Listen, StopMatcher), Refusal> {
+        mut request: ListenRequest,
+    ) -> Result<(Listen, RunData), Refusal> {
         let matcher = StopMatcher::new(&request.stop_keywords, request.keep_keyword)
             .map_err(|error| Refusal::new(ErrorKind::Usage, error.to_string()))?;
+        let options = self.options(&mut request)?;
         let model = request.model.as_ref().or(self.settings.model.as_ref());
         let model = model.ok_or_else(|| {
             Refusal::new(
@@ -514,6 +612,9 @@ impl Control {
             )
         })?;
         let model = self.model_file(model)?;
+        if let Some(traits) = self.in_memory(&model) {
+            require_language(traits, &options)?;
+        }
         let duration = |ms: std::num::NonZeroU64| Duration::from_millis(ms.get());
         let listen = Listen {
             client,
@@ -524,10 +625,12 @@ impl Control {
             max_duration: request.max_duration_ms.map(duration),
             no_speech_timeout: request.no_speech_timeout_ms.map(duration),
         };
-        Ok((listen, matcher))
+        Ok((listen, RunData::new(matcher, options)))
     }
 
-    fn listen(&mut self, listen: Listen, matcher: StopMatcher) {
+    fn listen(&mut self, listen: Listen, data: RunData) {
+        let (client, model) = (listen.client, listen.model.clone());
+        let traits = self.in_memory(&model).cloned();
         let description = format!(
             "session {} of process {}, model {}",
             listen.session_id,
@@ -535,15 +638,26 @@ impl Control {
             listen.model.display()
         );
         let effects = self.machine.handle(Input::Listen(listen));
-        // The machine does not know the matcher: it goes to the run that this
-        // request started, if any.
+        // The machine does not know matcher and options: they go to the run
+        // that this request started, if any.
         let started = effects.iter().find_map(|effect| match effect {
             Effect::OpenAudio { run } => Some(*run),
             _ => None,
         });
         if let Some(run) = started {
             log::info!("run {}: {description}", run.0);
-            self.runs.insert(run, Arc::new(RunData::new(matcher)));
+            let data = Arc::new(data);
+            match traits {
+                Some(traits) => self.warn_about_vocabulary(client, &traits, data.options()),
+                None => {
+                    self.unchecked = Some(Unchecked {
+                        client,
+                        model,
+                        data: Arc::downgrade(&data),
+                    });
+                }
+            }
+            self.runs.insert(run, data);
         }
         self.execute(effects);
     }
@@ -563,6 +677,11 @@ impl Control {
                     .unwrap_or(u64::MAX),
             }),
             model: snapshot.model,
+            model_device: self
+                .loaded
+                .as_ref()
+                .filter(|_| snapshot.model == ModelState::Loaded)
+                .map(|model| model.traits.device.clone()),
         }
     }
 
@@ -669,9 +788,9 @@ impl Control {
                 log::info!("client {}: end, {}", client.0, describe(&end.reason));
                 true
             }
-            Reply::Event(ListenEvent::ModelReady | ListenEvent::Ready { .. }) | Reply::Pull(_) => {
-                false
-            }
+            Reply::Event(ListenEvent::ModelReady | ListenEvent::Ready { .. })
+            | Reply::Warning { .. }
+            | Reply::Pull(_) => false,
             Reply::Done | Reply::Status(_) | Reply::Models(_) | Reply::Error { .. } => true,
         };
         if let Some(replies) = self.clients.get(&client) {
@@ -681,6 +800,16 @@ impl Control {
             self.clients.remove(&client);
             self.pulls.remove(&client);
         }
+    }
+}
+
+fn require_language(traits: &ModelTraits, options: &DecodeOptions) -> Result<(), Refusal> {
+    match (&traits.languages, &options.language) {
+        (Some(known), Some(language)) if !known.contains(language) => Err(Refusal::new(
+            ErrorKind::ModelUnavailable,
+            format!("the model does not support the language {language:?}"),
+        )),
+        _ => Ok(()),
     }
 }
 

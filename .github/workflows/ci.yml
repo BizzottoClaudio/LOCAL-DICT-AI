@@ -88,3 +88,33 @@ jobs:
       - *toolchain
       - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,${{ matrix.features }} -- -D warnings
       - run: cargo test --workspace --locked --features ldictd/scripted,${{ matrix.features }}
+
+  # The daemon as docs/windows.md builds it. The SDK is the one that
+  # transcribe.cpp uses: later ones can fail to compile its shaders.
+  windows-vulkan:
+    name: Clean build, Windows x64, Vulkan
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      SDK_VERSION: 1.4.350.0
+      SDK_SHA256: 855b27ba05d2d8119c5114c5d4ff870ca38f2c632b11e1bb9923b9b7e6ecfe7b
+    steps:
+      - *checkout
+      - *toolchain
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          $root = "$env:RUNNER_TEMP\vulkan-sdk"
+          curl.exe --fail --silent --show-error --location --retry 3 --output $installer `
+            "https://sdk.lunarg.com/sdk/download/$env:SDK_VERSION/windows/vulkansdk-windows-X64-$env:SDK_VERSION.exe"
+          if ($LASTEXITCODE) { throw "download failed" }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if ($hash -ne $env:SDK_SHA256) { throw "unexpected hash: $hash" }
+          # Only copies the files: no drivers, no registry.
+          $arguments = "--root $root --accept-licenses --default-answer --confirm-command install copy_only=1"
+          $process = Start-Process $installer $arguments -Wait -PassThru
+          if ($process.ExitCode) { throw "installation failed: $($process.ExitCode)" }
+          "VULKAN_SDK=$root" >> $env:GITHUB_ENV
+      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,ldictd/vulkan,ldictd/microphone -- -D warnings
+      - run: cargo build --release --locked --features ldictd/vulkan,ldictd/microphone
