@@ -35,4 +35,4 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 12 comandi dei modelli | PC-HOME | 09, 11 | integrata |
 | 13 GPU, lingua e vocabolario | PC-HOME | 12 | integrata |
 | 14 scelta del microfono | PC-HOME | 10, 13 | integrata |
-| 15 servizio Windows e avvio automatico | PC-HOME | 12, 14 | in corso |
+| 15 servizio Windows e avvio automatico | PC-HOME | 12, 14 | integrata; `service install` reale da provare, Defender può bloccarlo |
