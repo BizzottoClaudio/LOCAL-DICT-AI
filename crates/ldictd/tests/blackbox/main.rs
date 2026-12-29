@@ -13,7 +13,7 @@ mod options;
 mod output;
 #[cfg(feature = "transcribe-cpp")]
 mod real_models;
-#[cfg(windows)]
+#[cfg_attr(target_os = "macos", path = "service_macos.rs")]
 mod service;
 mod sessions;
 mod support;

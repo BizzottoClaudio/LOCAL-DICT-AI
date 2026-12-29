@@ -127,16 +127,28 @@ fn daemon_that_dies_exits_70_with_the_text_received() {
     assert_output(&answered_with(Vec::new(), &["status"]), 70, "");
 }
 
+/// Before anything else: these commands must not reach the daemon that may be
+/// installed on this computer.
 #[test]
-#[cfg(not(windows))]
-fn service_is_only_for_windows() {
+#[cfg(target_os = "macos")]
+fn installed_daemon_is_not_used_with_ldict_home() {
     let home = tempfile::tempdir().unwrap();
-    for command in ["install", "uninstall", "start", "stop", "restart"] {
-        let output = ldict(home.path(), &["service", command]);
-        assert_output(&output, 2, "");
+    for (code, arguments) in [
+        (2, &["service", "install"][..]),
+        (2, &["service", "uninstall"]),
+        (2, &["service", "start"]),
+        (2, &["service", "stop"]),
+        (2, &["service", "restart"]),
+        (3, &["listen"]),
+        (3, &["devices", "list"]),
+        (3, &["models", "list"]),
+    ] {
+        let output = ldict(home.path(), arguments);
+        assert_output(&output, code, "");
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("scripts/macos/bundle.sh"), "{stderr}");
+        assert!(stderr.contains("LDICT_HOME is set"), "{stderr}");
     }
+    assert_eq!(home.path().read_dir().unwrap().count(), 0);
 }
 
 /// As when the id of a daemon has been given to another process.
