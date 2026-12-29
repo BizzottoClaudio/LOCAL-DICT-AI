@@ -1,61 +1,61 @@
 # Local Dict AI
 
-Servizio locale di dettatura per macOS (Apple Silicon) e Windows: ascolta il microfono e restituisce il testo. La trascrizione avviene sul computer, senza mandare l'audio a nessuno.
+Local dictation service for macOS (Apple Silicon) and Windows: it listens to the microphone and returns the text. Transcription happens on the computer, without sending the audio to anyone.
 
-È pensato per essere usato da altre applicazioni tramite la riga di comando; non ha un'interfaccia grafica.
+It is meant to be used by other applications through the command line; it has no graphical interface.
 
 ```sh
-local-dict-ai listen --stop-keyword "fine dettatura" --silence-timeout 3
+local-dict-ai listen --stop-keyword "end dictation" --silence-timeout 3
 ```
 
-Il comando apre il microfono, aspetta la fine della dettatura, scrive il testo su stdout e termina. L'exit code dice com'è andata.
+The command opens the microphone, waits for the dictation to end, writes the text to stdout and exits. The exit code says how it went.
 
-## Che cosa fa
+## What it does
 
-- **Fine dettatura** con una keyword scelta dall'applicazione, dopo un periodo di silenzio, a una durata massima (5 minuti se non indicata) o con `local-dict-ai stop`.
-- **Testo o eventi**: solo il testo finale, oppure un oggetto JSON per riga (`--format jsonl`) con ogni frase appena è pronta.
-- **Più modelli**, da scaricare: Parakeet TDT 0.6b v3 (suggerito), Whisper Small, Whisper Large v3 Turbo, Qwen3-ASR 1.7B. L'elenco è in `local-dict-ai models list`.
-- **Daemon in background**, con avvio al login facoltativo. Il modello lascia la memoria dopo un'ora di inattività (configurabile).
-- **Riservatezza**: l'audio resta in memoria e viene liberato a fine dettatura. La rete serve solo per scaricare i modelli e per gli aggiornamenti richiesti con `local-dict-ai update`.
+- **End of dictation** with a keyword chosen by the application, after a period of silence, at a maximum duration (5 minutes if not specified) or with `local-dict-ai stop`.
+- **Text or events**: only the final text, or one JSON object per line (`--format jsonl`) with each sentence as soon as it is ready.
+- **Several models**, to download: Parakeet TDT 0.6b v3 (suggested), Whisper Small, Whisper Large v3 Turbo, Qwen3-ASR 1.7B. The list is in `local-dict-ai models list`.
+- **Background daemon**, with optional start at login. The model leaves memory after an hour of inactivity (configurable).
+- **Privacy**: the audio stays in memory and is freed at the end of the dictation. The network is used only to download the models and for the updates requested with `local-dict-ai update`.
 
-È provato soprattutto sulla dettatura in italiano con termini tecnici inglesi, per interazioni brevi (15-20 secondi, al più qualche minuto). C'è una sola dettatura alla volta per utente. Linux non è supportato.
+It is tested mainly on dictation in Italian with English technical terms, for short interactions (15-20 seconds, a few minutes at most). There is only one dictation at a time per user. Linux is not supported.
 
-## Installazione
+## Installation
 
-Si compila dai sorgenti. La guida completa, con requisiti, permessi, download del modello e risoluzione dei problemi, è per sistema:
+It is built from source. The full guide, with requirements, permissions, model download and troubleshooting, is per system:
 
-- [macOS](docs/macos.md): macOS 14.2 o successivo.
+- [macOS](docs/macos.md): macOS 14.2 or later.
 
   ```sh
   scripts/macos/bundle.sh install
   ```
 
-- [Windows](docs/windows.md): x64, GPU con driver Vulkan.
+- [Windows](docs/windows.md): x64, GPU with a Vulkan driver.
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1 install
   ```
 
-Dopo l'installazione va scaricato un modello (circa 740 MB per Parakeet):
+After installation a model must be downloaded (about 740 MB for Parakeet):
 
 ```sh
 local-dict-ai models pull parakeet-tdt-0.6b-v3
 local-dict-ai models default parakeet-tdt-0.6b-v3
 ```
 
-`local-dict-ai` non viene aggiunto al `PATH`: le guide riportano il percorso completo. `local-dict-ai doctor` dice che cosa impedisce di dettare e come rimediare.
+`local-dict-ai` is not added to the `PATH`: the guides give the full path. `local-dict-ai doctor` says what prevents dictation and how to fix it.
 
-## Uso da un'applicazione
+## Use from an application
 
-Opzioni, formato degli eventi, exit code ed esempi in Python e Node sono in [docs/integrazione.md](docs/integrazione.md).
+Options, event format, exit codes and examples in Python and Node are in [docs/integration.md](docs/integration.md).
 
-## Com'è fatto
+## How it is built
 
-È scritto in Rust. `local-dict-ai` (la CLI) parla su un socket locale con `local-dict-ai-daemon`, che gestisce microfono, rilevamento della voce (Silero VAD) e trascrizione ([transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), con Metal su macOS e Vulkan su Windows).
+It is written in Rust. `local-dict-ai` (the CLI) talks over a local socket to `local-dict-ai-daemon`, which handles microphone, voice detection (Silero VAD) and transcription ([transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), with Metal on macOS and Vulkan on Windows).
 
-| Documento | Contenuto |
+| Document | Content |
 |---|---|
-| [REQUIREMENTS.md](REQUIREMENTS.md) | Requisiti |
-| [PLAN.md](PLAN.md) | Architettura, decisioni, contratto della CLI |
-| [TEST-PLAN.md](TEST-PLAN.md) | Strategia dei test |
-| [docs/release.md](docs/release.md) | Release e aggiornamento |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Requirements |
+| [PLAN.md](PLAN.md) | Architecture, decisions, CLI contract |
+| [TEST-PLAN.md](TEST-PLAN.md) | Test strategy |
+| [docs/release.md](docs/release.md) | Releases and updates |

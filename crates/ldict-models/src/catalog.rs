@@ -43,7 +43,7 @@ pub const SUGGESTED: &str = "parakeet-tdt-0.6b-v3";
 ///
 /// Sizes and hashes are those that Hugging Face declares at the pinned
 /// commits; licenses and languages come from the model cards. The minimum
-/// backend comes from `docs/spikes/02-runtime-windows.md`.
+/// backend comes from `docs/spikes/02-windows-runtime.md`.
 pub const CATALOG: &[Model] = &[
     Model {
         id: "parakeet-tdt-0.6b-v3",

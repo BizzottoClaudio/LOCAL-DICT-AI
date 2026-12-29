@@ -8,7 +8,7 @@
 # built: there it does everything else with that one. `local-dict-ai update`
 # runs it.
 #
-# The reasons behind the signing are in docs/spikes/01-microfono-macos.md.
+# The reasons behind the signing are in docs/spikes/01-macos-microphone.md.
 set -euo pipefail
 
 # Replaced only by the tests, as in `local-dict-ai service`.
@@ -135,7 +135,7 @@ assemble() {
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>14.2</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Serve per la dettatura. L'audio viene trascritto su questo Mac e non viene salvato.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Needed for dictation. Audio is transcribed on this Mac and is not saved.</string>
 </dict></plist>
 EOF
     plutil -lint -s "$BUILT/Contents/Info.plist"

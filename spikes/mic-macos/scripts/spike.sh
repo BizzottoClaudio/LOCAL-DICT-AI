@@ -103,7 +103,7 @@ cmd_build() {
   <key>CFBundleVersion</key><string>$id</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Prova del permesso microfono per il servizio di dettatura locale. L'audio non viene salvato.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Microphone permission test for the local dictation service. Audio is not saved.</string>
 </dict></plist>
 EOF
     plutil -lint -s "$app/Contents/Info.plist"

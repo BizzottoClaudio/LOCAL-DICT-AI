@@ -1,4 +1,4 @@
-//! "Livello 3" of `TEST-PLAN.md`, the part that needs no recordings: real
+//! "Level 3" of `TEST-PLAN.md`, the part that needs no recordings: real
 //! engine and voice detector, and a voice that is not in the repository.
 //!
 //! `LOCAL_DICT_AI_REAL_MODELS=<directory>` turns it on and says where the GGUF

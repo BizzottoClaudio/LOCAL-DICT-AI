@@ -1,24 +1,24 @@
 # 19: `ldict doctor`
 
-Chiude M3, su tutti e due i sistemi. Competenza: `ldict`, `ldict-proto` e `ldictd` per quanto serve al resoconto, `scripts/macos/bundle.sh` (permesso), `docs/macos.md`, `docs/windows.md`.
+Closes M3, on both systems. Ownership: `ldict`, `ldict-proto` and `ldictd` as far as the report needs, `scripts/macos/bundle.sh` (permission), `docs/macos.md`, `docs/windows.md`.
 
-## Da fare
+## To do
 
-- `ldict doctor` controlla, in quest'ordine, e per ogni voce dice esito e rimedio: versioni di CLI e daemon, daemon raggiungibile, registrato all'avvio e dal percorso giusto, configurazione valida, permesso del microfono, microfono che verrebbe usato, modello predefinito presente, GPU che verrebbe usata o CPU, percorsi di configurazione, modelli e log.
-  - Le voci non si nascondono a vicenda: con il daemon fermo o di un'altra versione, o con la configurazione sbagliata, si dice comunque tutto quello che si può sapere.
-  - Una voce che non si può controllare è "sconosciuta", non "a posto".
-  - Non apre il microfono, non carica modelli, non avvia né riavvia il daemon, salvo quanto segue sul permesso. Finisce sempre, anche se una parte non risponde.
-- Permesso su macOS, se non ancora deciso: `doctor` fa comparire la richiesta a nome di LDict, mai del terminale, aspetta la risposta e riavvia il daemon. Va tenuto conto che il processo che chiede può non vedere la risposta: lo vede un processo nuovo (`cmd_authorize` in `bundle.sh`). Negato: dice dove si cambia. Dopo questa spec la logica sta in un posto solo e `bundle.sh authorize` la richiama. Con `--format json`, o senza un terminale, `doctor` non provoca mai la richiesta e dice come farla.
-- Exit code: 0 se si può dettare, avvisi compresi; altrimenti quello che darebbe `listen` per il primo problema. Da scrivere in `PLAN.md`.
-- `--format json`: un oggetto con le voci, stabile e documentato, adatto alle applicazioni.
-- Il resoconto non contiene testo dettato né termini del vocabolario.
-- `status --format json`, se manca: era previsto in M3.
+- `ldict doctor` checks, in this order, and for each item states outcome and remedy: CLI and daemon versions, daemon reachable, registered at startup and from the right path, valid configuration, microphone permission, microphone that would be used, default model present, GPU that would be used or CPU, paths of configuration, models and logs.
+  - Items do not hide one another: with the daemon stopped or of another version, or with a wrong configuration, everything that can be known is still reported.
+  - An item that cannot be checked is "unknown", not "ok".
+  - It does not open the microphone, does not load models, does not start or restart the daemon, except for what follows about the permission. It always finishes, even if a part does not respond.
+- Permission on macOS, if not yet decided: `doctor` makes the request appear in the name of LDict, never of the terminal, waits for the answer and restarts the daemon. Bear in mind that the process asking may not see the answer: a new process sees it (`cmd_authorize` in `bundle.sh`). Denied: it says where to change it. After this spec the logic lives in a single place and `bundle.sh authorize` calls it. With `--format json`, or without a terminal, `doctor` never triggers the request and says how to do it.
+- Exit code: 0 if you can dictate, warnings included; otherwise the one `listen` would give for the first problem. To be written in `PLAN.md`.
+- `--format json`: an object with the items, stable and documented, suitable for applications.
+- The report contains no dictated text or vocabulary terms.
+- `status --format json`, if missing: it was planned in M3.
 
-## Test
+## Tests
 
-- Livello 2 con daemon a copione: ogni problema da solo e più insieme, daemon fermo, bloccato, di un'altra versione; permesso nei tre stati e consenso dato durante l'attesa, senza TCC vero; JSON; nessuna apertura del microfono.
-- Su macOS e Windows veri: `doctor` in sola lettura.
+- Level 2 with scripted daemon: each problem alone and several together, daemon stopped, blocked, of another version; permission in the three states and consent given during the wait, without real TCC; JSON; no opening of the microphone.
+- On real macOS and Windows: `doctor` read-only.
 
-## Fatta quando
+## Done when
 
-Verifiche di `specs/README.md` verdi e CI verde sui due sistemi. I messaggi di exit 5 e i documenti rimandano a `doctor` solo per ciò che sa fare.
+Checks of `specs/README.md` green and CI green on the two systems. The exit 5 messages and the documents point to `doctor` only for what it can do.

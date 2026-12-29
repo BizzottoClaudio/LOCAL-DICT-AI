@@ -1,76 +1,76 @@
-# Local Dict AI su macOS
+# Local Dict AI on macOS
 
-Il daemon gira dentro `~/Applications/LocalDictAI.app`, avviato da launchd al login e, se non è in esecuzione, dal primo comando che ne ha bisogno. Solo così il permesso del microfono appartiene a Local Dict AI e non al terminale. Il bundle è firmato con un certificato creato sul posto, che resta lo stesso fra una build e l'altra: da lui dipende che macOS riconosca Local Dict AI dopo un aggiornamento.
+The daemon runs inside `~/Applications/LocalDictAI.app`, started by launchd at login and, if it is not running, by the first command that needs it. Only this way does the microphone permission belong to Local Dict AI and not to the terminal. The bundle is signed with a certificate created on the spot, which stays the same from one build to the next: macOS recognising Local Dict AI after an update depends on it.
 
-Servono macOS 14.2 o successivo, le Command Line Tools, Rust e CMake (`brew install cmake`). Niente `sudo`.
+You need macOS 14.2 or later, the Command Line Tools, Rust and CMake (`brew install cmake`). No `sudo`.
 
-## Prima dettatura
+## First dictation
 
-Dalla radice del repo, in Terminale:
+From the repo root, in Terminal:
 
-1. **Installare.** macOS può notificare l'aggiunta di un elemento in background: va lasciato attivo.
+1. **Install.** macOS may notify that a background item has been added: leave it enabled.
 
    ```sh
    scripts/macos/bundle.sh install
    ```
 
-2. **Dare il permesso.** Compare la richiesta di macOS a nome di Local Dict AI: accettarla entro due minuti.
+2. **Grant permission.** The macOS request appears in the name of Local Dict AI: accept it within two minutes.
 
    ```sh
    ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai doctor
    ```
 
-   Atteso, alla riga `permission`: `authorized`. Manca ancora il modello, al punto 3. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
+   Expected, on the `permission` line: `authorized`. The model is still missing, see step 3. If the request names another app, refuse it and stop.
 
-3. **Scaricare il modello** (740 MB) e renderlo quello predefinito: è Parakeet v3, quello che l'installazione suggerisce. Se il download si interrompe, lo stesso comando lo riprende. Non serve riavviare.
+3. **Download the model** (740 MB) and make it the default: it is Parakeet v3, the one the installation suggests. If the download is interrupted, the same command resumes it. No restart is needed.
 
    ```sh
    ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai models pull parakeet-tdt-0.6b-v3
    ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai models default parakeet-tdt-0.6b-v3
    ```
 
-   Gli altri modelli sono in `local-dict-ai models list`. Un GGUF scaricato a mano si indica con il percorso assoluto alla riga `model` di `~/Library/Application Support/local-dict-ai/config.toml`, seguita da `local-dict-ai service restart`.
+   The other models are in `local-dict-ai models list`. A GGUF downloaded by hand is specified with its absolute path on the `model` line of `~/Library/Application Support/local-dict-ai/config.toml`, followed by `local-dict-ai service restart`.
 
-4. **Dettare**, chiudendo con la keyword e una pausa.
+4. **Dictate**, closing with the keyword and a pause.
 
    ```sh
-   ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai listen --stop-keyword "fine dettatura"
+   ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai listen --stop-keyword "end dictation"
    ```
 
-   Il testo esce su stdout. Con `--format jsonl` l'evento `ready` dice da quando il microfono ascolta e quale dispositivo usa: è quello di ingresso predefinito del sistema, salvo [sceglierne un altro](windows.md#scelta-del-microfono).
+   The text comes out on stdout. With `--format jsonl` the `ready` event says from when the microphone is listening and which device it uses: it is the system default input device, unless you [choose another one](windows.md#choosing-the-microphone).
 
-Microfono, lingua, vocabolario e GPU si configurano come in [windows.md](windows.md#configurazione), nel `config.toml` del punto 3.
+Microphone, language, vocabulary and GPU are configured as in [windows.md](windows.md#configuration), in the `config.toml` of step 3.
 
-Per scrivere solo `local-dict-ai`: `ln -s ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai` in una directory del `PATH`.
+To type just `local-dict-ai`: `ln -s ~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai` into a directory in the `PATH`.
 
-## Uso
+## Usage
 
-`listen`, `devices list` e `models` avviano il daemon se non è in esecuzione, salvo `--no-start`; `status`, `stop` e `cancel` no.
+`listen`, `devices list` and `models` start the daemon if it is not running, unless `--no-start`; `status`, `stop` and `cancel` do not.
 
-| Comando | Che cosa fa |
+| Command | What it does |
 |---|---|
-| `local-dict-ai service install` | Registra il daemon del bundle in cui si trova `local-dict-ai` per l'avvio al login, e lo avvia. Si può ripetere, per esempio dopo aver spostato il bundle |
-| `local-dict-ai service uninstall` | Toglie l'avvio al login e ferma il daemon. Bundle, configurazione, modelli e log restano |
-| `local-dict-ai service start`, `stop`, `restart` | Avvia, ferma, riavvia. `restart` serve dopo una modifica a `config.toml` |
+| `local-dict-ai service install` | Registers the daemon of the bundle that contains `local-dict-ai` to start at login, and starts it. It can be repeated, for example after moving the bundle |
+| `local-dict-ai service uninstall` | Removes the start at login and stops the daemon. Bundle, configuration, models and logs remain |
+| `local-dict-ai service start`, `stop`, `restart` | Starts, stops, restarts. `restart` is needed after a change to `config.toml` |
 
-`local-dict-ai doctor` dice che cosa impedisce di dettare e come rimediare: versioni, daemon, avvio al login, configurazione, permesso, microfono, modello, GPU e percorsi dei file. Non cambia nulla, salvo chiedere il permesso del microfono se macOS non l'ha ancora fatto; con `--format json`, o senza un terminale, non chiede nemmeno quello. Dà exit 0 se si può dettare, altrimenti il codice che darebbe `listen`.
+`local-dict-ai doctor` says what prevents dictation and how to fix it: versions, daemon, start at login, configuration, permission, microphone, model, GPU and file paths. It changes nothing, except asking for the microphone permission if macOS has not done so yet; with `--format json`, or without a terminal, it does not even ask for that. It gives exit 0 if dictation is possible, otherwise the code that `listen` would give.
 
-- `stop` chiude una dettatura in corso restituendo il testo fino a quel punto. Se il daemon non reagisce entro 5 secondi viene terminato.
-- Il daemon fermato riparte al primo comando che ne ha bisogno, o al login: per impedirlo, `uninstall`.
-- Con `LOCAL_DICT_AI_HOME` impostata questi comandi rifiutano e nessun altro avvia il daemon: quello installato userebbe un'altra directory.
+- `stop` closes a dictation in progress, returning the text up to that point. If the daemon does not react within 5 seconds it is terminated.
+- A stopped daemon starts again at the first command that needs it, or at login: to prevent this, `uninstall`.
+- With `LOCAL_DICT_AI_HOME` set, these commands refuse and no other one starts the daemon: the installed one would use another directory.
 
-### Aggiornare
+### Updating
 
-Senza sorgenti né compilatore, dall'ultima [release](release.md):
+Without sources or compiler, from the latest [release](release.md):
 
 ```sh
-local-dict-ai update --check   # dice soltanto se ce n'è una più recente
+local-dict-ai update --check   # only says whether there is a newer one
 local-dict-ai update
 ```
 
-Il permesso del microfono resta. Se la nuova versione non parte, torna da sola quella di prima. Durante una dettatura rifiuta, con exit 4.
+The microphone permission remains. If the new version does not start, the previous one comes back by itself. During a dictation it refuses, with exit 4.
 
-Anche la prima installazione può partire da una release, senza Rust né CMake. Va scaricata con `curl`: macOS blocca i programmi non notarizzati scaricati dal browser. Poi si riprende dal passo 2 della prima dettatura.
+The first installation can also start from a release, without Rust or CMake. It must be downloaded with `curl`: macOS blocks non-notarised programs downloaded from the browser. Then continue from step 2 of the first dictation.
 
 ```sh
 cd "$(mktemp -d)"
@@ -81,57 +81,57 @@ unzip -q local-dict-ai-macos-aarch64.zip
 
 ### Script
 
-Il resto lo fa lo script del repo, o quello del pacchetto di una release:
+The rest is done by the repo's script, or by the one in a release package:
 
-| Comando di `scripts/macos/bundle.sh` | Che cosa fa |
+| `scripts/macos/bundle.sh` command | What it does |
 |---|---|
-| `update` | Ricompila, sostituisce il bundle e riavvia il daemon; se non risponde, rimette il bundle di prima. Interrompe un'eventuale dettatura in corso |
-| `restart` | Come `local-dict-ai service restart` |
-| `authorize` | Come `local-dict-ai doctor`: chiede il permesso, se macOS non l'ha ancora fatto |
-| `permission` | Come `local-dict-ai doctor`, senza chiedere il permesso |
-| `uninstall` | Toglie tutto tranne configurazione, modelli e certificato |
-| `purge` | Toglie anche il certificato: la build successiva sarà un'altra app per macOS e dovrà richiedere il permesso |
+| `update` | Rebuilds, replaces the bundle and restarts the daemon; if it does not answer, puts the previous bundle back. Interrupts any dictation in progress |
+| `restart` | Like `local-dict-ai service restart` |
+| `authorize` | Like `local-dict-ai doctor`: asks for the permission, if macOS has not done so yet |
+| `permission` | Like `local-dict-ai doctor`, without asking for the permission |
+| `uninstall` | Removes everything except configuration, models and certificate |
+| `purge` | Removes the certificate too: the next build will be a different app for macOS and will have to request the permission |
 
-Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local.local-dict-ai.daemon` **prima** di `uninstall`.
+To also erase the microphone decision, `tccutil reset Microphone local.local-dict-ai.daemon` **before** `uninstall`.
 
-## Se qualcosa non va
+## If something goes wrong
 
-Per primo `local-dict-ai doctor`.
+First of all `local-dict-ai doctor`.
 
-| Sintomo | Rimedio |
+| Symptom | Remedy |
 |---|---|
-| `update`: `there is no release` | Non è ancora stata pubblicata una release |
-| `update`: `the new version does not start` | Il motivo è nello stesso messaggio. Se è `config.toml`, correggerlo e ripetere; la versione di prima è già tornata al suo posto |
-| Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `local-dict-ai service start` |
-| Exit 3, `the daemon is not installed` | Eseguire il comando indicato dal messaggio |
-| Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log. Senza motivo, vedere anche `launchd.log` nella stessa cartella |
-| Exit 3, `OS_REASON_CODESIGNING` | Il programma è stato sostituito senza ricaricare il lavoro: `local-dict-ai service install` |
-| Exit 3, `launchd does not start the daemon` | Il programma mancava o non si poteva eseguire e launchd aspetta a riprovare: `local-dict-ai service install` |
-| Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `local-dict-ai service restart` |
-| `service install`: `launchd refuses …` | Controllare che Local Dict AI sia attivo in Impostazioni di Sistema, Generali, Elementi login ed estensioni |
-| Exit 5, accesso non ancora autorizzato | `local-dict-ai doctor` in un terminale, e accettare la richiesta |
-| Exit 5 anche se il permesso è già stato dato | Il daemon è partito prima del consenso: `local-dict-ai service restart` |
-| Exit 5, accesso negato | Impostazioni di Sistema, Privacy e sicurezza, Microfono, Local Dict AI |
-| Exit 5, microfono inesistente o nome ambiguo | Il messaggio elenca quelli collegati, come `local-dict-ai devices list`: correggere `--device`, o `device` in `config.toml` |
-| Exit 6 | `local-dict-ai models list`: il modello predefinito, segnato con `*`, deve essere scaricato. Se è un percorso, controllarlo in `config.toml`. Il messaggio può anche dire che il modello non supporta la lingua, o che la GPU di `config.toml` non esiste |
-| Exit 8 | Microfono scollegato, riconfigurato o Mac sospeso durante la dettatura. Si riparte con un nuovo `listen` |
-| `listen` non sente nulla | Controllare in `ready` quale microfono è in uso, il dispositivo di ingresso e il livello nelle impostazioni Suono |
+| `update`: `there is no release` | No release has been published yet |
+| `update`: `the new version does not start` | The reason is in the same message. If it is `config.toml`, fix it and repeat; the previous version is already back in place |
+| Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` and `--no-start` do not start the daemon: `local-dict-ai service start` |
+| Exit 3, `the daemon is not installed` | Run the command given in the message |
+| Exit 3, `the daemon ended at once` | The message says the reason, for example an error in `config.toml`, and where the log is. Without a reason, also look at `launchd.log` in the same folder |
+| Exit 3, `OS_REASON_CODESIGNING` | The program was replaced without reloading the job: `local-dict-ai service install` |
+| Exit 3, `launchd does not start the daemon` | The program was missing or could not be executed and launchd is waiting to retry: `local-dict-ai service install` |
+| Exit 3, `the peer speaks protocol version` | The daemon of another version is running: `local-dict-ai service restart` |
+| `service install`: `launchd refuses …` | Check that Local Dict AI is enabled in System Settings, General, Login Items & Extensions |
+| Exit 5, access not yet authorised | `local-dict-ai doctor` in a terminal, and accept the request |
+| Exit 5 even though the permission has already been granted | The daemon started before the consent: `local-dict-ai service restart` |
+| Exit 5, access denied | System Settings, Privacy & Security, Microphone, Local Dict AI |
+| Exit 5, non-existent microphone or ambiguous name | The message lists the connected ones, like `local-dict-ai devices list`: fix `--device`, or `device` in `config.toml` |
+| Exit 6 | `local-dict-ai models list`: the default model, marked with `*`, must be downloaded. If it is a path, check it in `config.toml`. The message may also say that the model does not support the language, or that the GPU in `config.toml` does not exist |
+| Exit 8 | Microphone unplugged, reconfigured or Mac put to sleep during dictation. Start again with a new `listen` |
+| `listen` hears nothing | Check in `ready` which microphone is in use, the input device and the level in the Sound settings |
 
-## Prove del servizio
+## Service tests
 
-Da fare sull'installazione vera; `local-dict-ai` è `~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai`.
+To be done on the real installation; `local-dict-ai` is `~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai`.
 
-1. **Aggiornamento** di un'installazione esistente: `scripts/macos/bundle.sh update`. Atteso: `updated`. Poi `local-dict-ai doctor`: `permission` è `authorized`, senza nuove richieste. Una dettatura deve funzionare. Ripetere come primo aggiornamento dopo un login: solo allora launchd controlla la firma.
-2. **Login.** Disconnettersi e rientrare senza lanciare comandi `local-dict-ai`. Dopo un minuto `local-dict-ai status` deve dare exit 0 e `local-dict-ai listen --no-start --stop-keyword "fine dettatura"` deve funzionare, microfono compreso. Ripetere dopo un riavvio del Mac.
-3. **Daemon ucciso.** `pkill -9 -f '/Contents/MacOS/local-dict-ai-daemon$'`, poi `local-dict-ai status`: exit 3. Poi `local-dict-ai listen --stop-keyword "fine dettatura"`: riparte da solo, con il permesso di Local Dict AI e nessuna richiesta a nome del terminale. Ripetere da un'altra applicazione.
-4. **Arresto.** `local-dict-ai service stop` durante una dettatura: `listen` stampa il testo dettato ed esce con 70.
-5. **Disinstallazione.** `local-dict-ai service uninstall`, uscire e rientrare: `local-dict-ai status` dà exit 3 e `local-dict-ai listen` dice come installare. `local-dict-ai service install` rimette tutto com'era.
-6. **Aggiornamento da una release.** `local-dict-ai update`, anche come primo comando dopo un login. Atteso: `updated to local-dict-ai …`, nessun avviso sul certificato, e una dettatura che funziona senza nuove richieste.
-7. **Diagnosi.** `local-dict-ai doctor`: exit 0 e nessun `PROBLEM`, con il microfono e la GPU attesi. Ripetere con il daemon fermo (`local-dict-ai service stop`): `daemon` è `warning` e il daemon resta fermo.
+1. **Update** of an existing installation: `scripts/macos/bundle.sh update`. Expected: `updated`. Then `local-dict-ai doctor`: `permission` is `authorized`, with no new requests. A dictation must work. Repeat it as the first update after a login: only then does launchd check the signature.
+2. **Login.** Log out and back in without running any `local-dict-ai` command. After a minute `local-dict-ai status` must give exit 0 and `local-dict-ai listen --no-start --stop-keyword "end dictation"` must work, microphone included. Repeat after a restart of the Mac.
+3. **Killed daemon.** `pkill -9 -f '/Contents/MacOS/local-dict-ai-daemon$'`, then `local-dict-ai status`: exit 3. Then `local-dict-ai listen --stop-keyword "end dictation"`: it restarts by itself, with the Local Dict AI permission and no request in the name of the terminal. Repeat from another application.
+4. **Shutdown.** `local-dict-ai service stop` during a dictation: `listen` prints the dictated text and exits with 70.
+5. **Uninstallation.** `local-dict-ai service uninstall`, log out and back in: `local-dict-ai status` gives exit 3 and `local-dict-ai listen` says how to install. `local-dict-ai service install` puts everything back as it was.
+6. **Update from a release.** `local-dict-ai update`, also as the first command after a login. Expected: `updated to local-dict-ai …`, no warning about the certificate, and a dictation that works without new requests.
+7. **Diagnosis.** `local-dict-ai doctor`: exit 0 and no `PROBLEM`, with the expected microphone and GPU. Repeat with the daemon stopped (`local-dict-ai service stop`): `daemon` is `warning` and the daemon stays stopped.
 
-## Sviluppo
+## Development
 
-- `cargo run -p local-dict-ai-daemon --features microphone` funziona, ma il microfono è attribuito al terminale: il log lo segnala. Con `LOCAL_DICT_AI_HOME` diverso non interferisce con il daemon installato.
-- I test del servizio caricano in launchd lavori `local.local-dict-ai.test.…`, con bundle e `HOME` temporanei in `/private/tmp`, e li tolgono anche se falliscono; il nome viene dalla variabile `LOCAL_DICT_AI_LAUNCHD_LABEL`, che serve solo a questo. Non toccano il daemon installato. Sono esclusi di default e girano solo nella CI, mai su un Mac in uso.
-- Test su un microfono finto: `cargo test -p ldict-engine --features fake-microphone`.
-- Test sul microfono vero, che non conserva l'audio e si dichiara `SKIPPED` se mancano dispositivo o permesso: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored`. Usa il permesso del terminale. Con `lists_the_devices` in fondo chiede solo l'elenco dei dispositivi, senza aprirne.
+- `cargo run -p local-dict-ai-daemon --features microphone` works, but the microphone is attributed to the terminal: the log points it out. With a different `LOCAL_DICT_AI_HOME` it does not interfere with the installed daemon.
+- The service tests load `local.local-dict-ai.test.…` jobs into launchd, with a temporary bundle and `HOME` in `/private/tmp`, and remove them even if they fail; the name comes from the `LOCAL_DICT_AI_LAUNCHD_LABEL` variable, which serves only this purpose. They do not touch the installed daemon. They are excluded by default and run only in CI, never on a Mac in use.
+- Tests on a fake microphone: `cargo test -p ldict-engine --features fake-microphone`.
+- Test on the real microphone, which does not keep the audio and declares itself `SKIPPED` if the device or permission is missing: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored`. It uses the terminal's permission. With `lists_the_devices` at the end it only asks for the list of devices, without opening any.

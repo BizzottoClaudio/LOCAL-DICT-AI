@@ -16,7 +16,7 @@ workspace = true
 # runs on the CPU; the others add a GPU.
 transcribe-cpp = ["dep:transcribe-cpp"]
 metal = ["transcribe-cpp", "transcribe-cpp/metal"]
-# Needs the Vulkan SDK 1.4.350.0: see docs/spikes/02-runtime-windows.md.
+# Needs the Vulkan SDK 1.4.350.0: see docs/spikes/02-windows-runtime.md.
 vulkan = ["transcribe-cpp", "transcribe-cpp/vulkan"]
 microphone = ["dep:handy-recorder"]
 # Tests of `microphone` on a device without hardware.

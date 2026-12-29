@@ -1,49 +1,49 @@
-# LOCAL-DICT-AI: requisiti
+# LOCAL-DICT-AI: requirements
 
-Servizio locale di dettatura: ascolta il microfono e trascrive. È pensato per essere usato da altre applicazioni tramite CLI; da solo ha poca utilità.
+Local dictation service: it listens to the microphone and transcribes. It is meant to be used by other applications through a CLI; on its own it is of little use.
 
-## Requisiti
+## Requirements
 
-### Uso previsto
-- Gestire interazioni vocali dentro le applicazioni.
-- Un ascolto dura tipicamente 15–20 secondi e al più qualche minuto.
-- Le dettature molto più lunghe non sono un obiettivo: se funzionano bene, ma non vanno ottimizzate né testate in modo specifico.
+### Intended use
+- Handle voice interactions inside applications.
+- A listening session typically lasts 15–20 seconds and at most a few minutes.
+- Much longer dictations are not a goal: if they work, fine, but they are neither to be optimized nor specifically tested.
 
-### Piattaforme
+### Platforms
 - macOS ARM (Apple Silicon).
 - Windows.
 
-### Modelli vocali
-- La trascrizione avviene in locale.
-- Si può scegliere tra più modelli, scaricabili, in modo simile a MacWhisper.
-- Parakeet v3 è il primo modello di riferimento. Altri esempi, presi da MacWhisper: Whisper Small, Whisper Large v3 Turbo, Qwen3-ASR 1.7B.
+### Speech models
+- Transcription happens locally.
+- Several downloadable models can be chosen from, similarly to MacWhisper.
+- Parakeet v3 is the first reference model. Other examples, taken from MacWhisper: Whisper Small, Whisper Large v3 Turbo, Qwen3-ASR 1.7B.
 
-### Servizio in background
-- Può partire all'accensione del computer, sia su Windows sia su macOS.
-- Rimane attivo in background.
+### Background service
+- It can start when the computer is switched on, both on Windows and on macOS.
+- It stays active in the background.
 
 ### CLI
-- Tutte le funzioni sono accessibili da CLI, perché i consumatori sono altre applicazioni.
-- La CLI espone una funzione per gestire l'ascolto, che accetta parametri extra opzionali.
-- L'avvio dell'ascolto è sempre programmatico, mai vocale.
+- All functions are accessible from the CLI, because the consumers are other applications.
+- The CLI exposes a function to manage listening, which accepts optional extra parameters.
+- Listening is always started programmatically, never by voice.
 
-### Interruzione tramite keyword
-- L'ascolto si interrompe da solo quando viene pronunciata una keyword di stop.
-- Le keyword sono configurabili per progetto: ogni applicazione può usare le proprie.
-- La lista di keyword si passa come parametro alla funzione di ascolto.
+### Stopping by keyword
+- Listening stops by itself when a stop keyword is spoken.
+- Keywords are configurable per project: each application can use its own.
+- The list of keywords is passed as a parameter to the listening function.
 
-## Da valutare
+## To be evaluated
 
-### Stato di idle
-- Dopo un certo numero di ore senza utilizzo, il modello viene rimosso dalla RAM.
-- Il servizio resta attivo e ricarica il modello quando arriva un evento di wake.
+### Idle state
+- After a certain number of hours without use, the model is removed from RAM.
+- The service stays active and reloads the model when a wake event arrives.
 
-## Fuori ambito
-- Ascolto o registrazione di call.
-- Distinzione tra chi parla (speaker recognition / diarization).
+## Out of scope
+- Listening to or recording calls.
+- Telling apart who is speaking (speaker recognition / diarization).
 
-## Questioni aperte
-- Durata dell'inattività prima dell'idle, e se debba essere configurabile.
-- Se la keyword di stop vada esclusa dal testo trascritto.
-- Se il testo vada restituito in streaming durante l'ascolto o solo alla fine.
-- Lingue da supportare.
+## Open questions
+- How long the inactivity before idle should be, and whether it must be configurable.
+- Whether the stop keyword should be excluded from the transcribed text.
+- Whether the text should be returned as a stream during listening or only at the end.
+- Languages to support.
