@@ -10,7 +10,7 @@ Misure del 2026-12-29 su PC-HOME. Programma in `spikes/runtime/`, spec in `specs
 
 Vulkan e 0.6.0 richiedono tre accorgimenti nel daemon:
 
-1. **Leggere il file del modello in sequenza prima di caricarlo.** Senza, un caricamento a file non in cache può durare da pochi secondi a oltre due minuti. Con la prelettura resta fra 0,8 e 4 s in totale.
+1. **Leggere il file del modello in sequenza prima di caricarlo.** Senza, un caricamento a file non in cache può durare da pochi secondi a oltre due minuti. Con la prelettura, su Vulkan, resta fra 0,8 e 4 s in totale.
 2. **Fare una decodifica di riscaldamento quando si installa o si cambia modello** (`models pull`, `models default`). La prima decodifica in assoluto su Vulkan dura 9-18 s, perché il driver compila gli shader.
 3. **Non contare sull'annullamento con Parakeet e Qwen3-ASR.** Il daemon deve scartare il risultato e rispondere subito a `cancel`, lasciando finire la decodifica in sottofondo.
 
@@ -33,7 +33,7 @@ Vulkan e 0.6.0 richiedono tre accorgimenti nel daemon:
 | Backend | Esito | Tempo da zero | Eseguibile | DLL aggiuntive |
 |---|---|---|---|---|
 | CPU | Riuscita al primo colpo | 3 min 37 s | 7 MB | nessuna |
-| Vulkan | Riuscita dopo un rimedio di link | 4 min 25 s | 50 MB | `vulkan-1.dll`, fornita dal driver |
+| Vulkan | Riuscita dopo un rimedio di link | 4 min 25 s (3 min 15 s con Ninja) | 50 MB | `vulkan-1.dll`, fornita dal driver |
 | CUDA | Riuscita dopo quattro rimedi | 9 min 47 s, solo per la 5070 | 49 MB | `cublasLt64_12.dll` (638 MB), `cublas64_12.dll` (98 MB), `cudart64_12.dll` |
 
 Tutti gli eseguibili richiedono anche il runtime Visual C++.
@@ -97,10 +97,10 @@ Su Vulkan il costo si ripete per ogni modello. La cache è del driver ed è lega
 
 | Modello | Senza prelettura, valori osservati (s) | Con prelettura: lettura + caricamento (s) |
 |---|---|---|
-| Parakeet v3 | 1,4 - 49 | 1,1 - 1,7 |
+| Parakeet v3 | 1,4 - 49 | 1,2 - 1,7 |
 | Whisper Small | 0,7 - 19 | 0,8 - 0,9 |
 | Whisper Large v3 Turbo | 1,7 - 46 | 1,4 - 1,8 |
-| Qwen3-ASR 1.7B | 3,4 - 125 | 3,3 - 3,9 |
+| Qwen3-ASR 1.7B | 3,4 - 125 | 3,7 - 3,9 |
 
 Su Windows transcribe.cpp 0.6.0 legge i pesi per la GPU a blocchi di 4 KB: 188.000 letture per Parakeet. La causa è descritta nella [PR #267](https://github.com/handy-computer/transcribe.cpp/pull/267), ancora aperta, che indica anche l'effetto di Defender. Vale sia per Vulkan sia per CUDA. Una lettura sequenziale dello stesso file va a circa 1,6 GB/s. Gli intervalli senza prelettura uniscono prove su entrambi i backend; quelli con prelettura sono di Vulkan.
 
@@ -121,7 +121,22 @@ Parakeet e Qwen3-ASR dichiarano `Feature::Cancellation`, ma controllano la richi
 
 ### Memoria su 200 cicli carica, trascrivi, scarica
 
-@@CYCLES@@
+Nessuna crescita proporzionale ai cicli in nessuna delle otto combinazioni provate, e trascrizione identica in tutti i 200 cicli. Valori in MiB dopo lo scaricamento del modello.
+
+| Modello | Backend | Memoria impegnata, ciclo 1 -> 200 | Residente, ciclo 1 -> 200 | Memoria video libera, ciclo 1 -> 200 |
+|---|---|---|---|---|
+| Parakeet v3 | Vulkan | 312 -> 1411 (fermo dal ciclo 20) | 81 -> 158 | 11355 -> 10257 (ferma dal ciclo 20) |
+| Whisper Small | Vulkan | 362 -> 476 | 89 -> 180 | 11326 -> 11217 |
+| Whisper Large v3 Turbo | Vulkan | 353 -> 493 | 87 -> 120 | 11324 -> 11221 |
+| Qwen3-ASR 1.7B | Vulkan | 361 -> 437 | 89 -> 149 | 11324 -> 11313 |
+| Parakeet v3 | CUDA | 1030 -> 1039 | 554 -> 563 | 11018 -> 11018 |
+| Whisper Small | CUDA | 990 -> 876 | 515 -> 531 | 11018 -> 11018 |
+| Whisper Large v3 Turbo | CUDA | 939 -> 888 | 515 -> 527 | 11018 -> 11018 |
+| Parakeet v3 | CPU | 3 -> 11 | 10 -> 18 | - |
+
+- **Lo scaricamento non restituisce tutto.** Finché il processo vive restano impegnati circa 0,35 GB con Vulkan e 1 GB con CUDA.
+- **Con Parakeet su Vulkan resta talvolta occupata anche memoria video**, a gradini di circa 340 MiB e poi stabile: 1,1 GB nel giro da 200; 336 MiB in 5 processi su 6 da 25 cicli; nulla in due prove da 12 e 40 cicli. Causa non individuata. Per l'idle unload di M4: se serve recuperare tutta la memoria, il modo sicuro è terminare il processo.
+- I cicli hanno girato insieme ad altri carichi, quindi i loro tempi non sono riportati.
 
 ## Cattura con `handy-recorder` 0.1.2
 
