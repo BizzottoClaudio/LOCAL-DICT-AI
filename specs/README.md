@@ -30,7 +30,7 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 08 daemon e CLI | Mac | 04, 05, 06 | integrata |
 | 08b correzioni daemon | PC-HOME | 08 | integrata |
 | 09 motore e VAD | Mac | 03, 08 | integrata |
-| 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; mancano le prove dell'utente |
+| 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; prima dettatura reale riuscita il 29/12/2026; mancano aggiornamento, riavvio e checklist |
 | 11 catalogo e download | PC-HOME | 03 | integrata |
 | 12 comandi dei modelli | PC-HOME | 09, 11 | integrata |
 | 13 GPU, lingua e vocabolario | PC-HOME | 12 | integrata |
