@@ -11,7 +11,7 @@ mod microphone {
     use std::sync::Arc;
 
     use ldict_engine::{AudioSink, AudioSource, Capture, DeviceList, ListError, OpenError};
-    use ldict_proto::InputDevice;
+    use ldict_proto::{InputDevice, Permission};
 
     const REASON: &str = "this build has no microphone support";
 
@@ -34,6 +34,10 @@ mod microphone {
     impl DeviceList for NoMicrophone {
         fn list(&self) -> Result<Vec<InputDevice>, ListError> {
             Err(ListError(REASON.into()))
+        }
+
+        fn permission(&self) -> Permission {
+            Permission::Unknown
         }
     }
 }
@@ -61,11 +65,12 @@ mod speech {
     pub struct NoEngine;
 
     impl Engine for NoEngine {
-        fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError> {
-            Err(LoadError::Failed {
-                path: path.into(),
-                reason: "this build has no speech engine".into(),
-            })
+        fn load(&mut self, _path: &Path) -> Result<Box<dyn Model>, LoadError> {
+            Err(LoadError::NoEngine)
+        }
+
+        fn device(&self) -> Result<String, LoadError> {
+            Err(LoadError::NoEngine)
         }
     }
 }

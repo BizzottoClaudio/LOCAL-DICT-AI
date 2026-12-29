@@ -17,10 +17,10 @@ Dalla radice del repo, in Terminale:
 2. **Dare il permesso.** Compare la richiesta di macOS a nome di LDict: accettarla entro due minuti.
 
    ```sh
-   scripts/macos/bundle.sh authorize
+   ~/Applications/LDict.app/Contents/MacOS/ldict doctor
    ```
 
-   Atteso: `authorized`, poi `restarted`. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
+   Atteso, alla riga `permission`: `authorized`. Manca ancora il modello, al punto 3. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
 
 3. **Scaricare il modello** (740 MB) e renderlo quello predefinito. Se il download si interrompe, lo stesso comando lo riprende. Non serve riavviare.
 
@@ -53,6 +53,8 @@ Per scrivere solo `ldict`: `ln -s ~/Applications/LDict.app/Contents/MacOS/ldict`
 | `ldict service uninstall` | Toglie l'avvio al login e ferma il daemon. Bundle, configurazione, modelli e log restano |
 | `ldict service start`, `stop`, `restart` | Avvia, ferma, riavvia. `restart` serve dopo una modifica a `config.toml` |
 
+`ldict doctor` dice che cosa impedisce di dettare e come rimediare: versioni, daemon, avvio al login, configurazione, permesso, microfono, modello, GPU e percorsi dei file. Non cambia nulla, salvo chiedere il permesso del microfono se macOS non l'ha ancora fatto; con `--format json`, o senza un terminale, non chiede nemmeno quello. Dà exit 0 se si può dettare, altrimenti il codice che darebbe `listen`.
+
 - `stop` chiude una dettatura in corso restituendo il testo fino a quel punto. Se il daemon non reagisce entro 5 secondi viene terminato.
 - Il daemon fermato riparte al primo comando che ne ha bisogno, o al login: per impedirlo, `uninstall`.
 - Con `LDICT_HOME` impostata questi comandi rifiutano e nessun altro avvia il daemon: quello installato userebbe un'altra directory.
@@ -63,13 +65,16 @@ Il resto lo fa lo script del repo:
 |---|---|
 | `update` | Ricompila, sostituisce il bundle e riavvia il daemon. Interrompe un'eventuale dettatura in corso |
 | `restart` | Come `ldict service restart` |
-| `permission` | Stampa lo stato del permesso, senza chiederlo |
+| `authorize` | Come `ldict doctor`: chiede il permesso, se macOS non l'ha ancora fatto |
+| `permission` | Come `ldict doctor`, senza chiedere il permesso |
 | `uninstall` | Toglie tutto tranne configurazione, modelli e certificato |
 | `purge` | Toglie anche il certificato: la build successiva sarà un'altra app per macOS e dovrà richiedere il permesso |
 
 Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local.ldict.daemon` **prima** di `uninstall`.
 
 ## Se qualcosa non va
+
+Per primo `ldict doctor`.
 
 | Sintomo | Rimedio |
 |---|---|
@@ -79,7 +84,8 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 | Exit 3, `launchd does not start the daemon` | Il programma mancava o non si poteva eseguire e launchd aspetta a riprovare: `ldict service install` |
 | Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `ldict service restart` |
 | `service install`: `launchd refuses …` | Controllare che LDict sia attivo in Impostazioni di Sistema, Generali, Elementi login ed estensioni |
-| Exit 5, accesso non ancora autorizzato | `bundle.sh authorize` |
+| Exit 5, accesso non ancora autorizzato | `ldict doctor` in un terminale, e accettare la richiesta |
+| Exit 5 anche se il permesso è già stato dato | Il daemon è partito prima del consenso: `ldict service restart` |
 | Exit 5, accesso negato | Impostazioni di Sistema, Privacy e sicurezza, Microfono, LDict |
 | Exit 5, microfono inesistente o nome ambiguo | Il messaggio elenca quelli collegati, come `ldict devices list`: correggere `--device`, o `device` in `config.toml` |
 | Exit 6 | `ldict models list`: il modello predefinito, segnato con `*`, deve essere scaricato. Se è un percorso, controllarlo in `config.toml`. Il messaggio può anche dire che il modello non supporta la lingua, o che la GPU di `config.toml` non esiste |
@@ -90,11 +96,12 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 
 Da fare sull'installazione vera; `ldict` è `~/Applications/LDict.app/Contents/MacOS/ldict`.
 
-1. **Aggiornamento** di un'installazione esistente: `scripts/macos/bundle.sh update`. Atteso: `updated`. Poi `scripts/macos/bundle.sh permission`: `authorized`, senza nuove richieste. Una dettatura deve funzionare.
+1. **Aggiornamento** di un'installazione esistente: `scripts/macos/bundle.sh update`. Atteso: `updated`. Poi `ldict doctor`: `permission` è `authorized`, senza nuove richieste. Una dettatura deve funzionare.
 2. **Login.** Disconnettersi e rientrare senza lanciare comandi `ldict`. Dopo un minuto `ldict status` deve dare exit 0 e `ldict listen --no-start --stop-keyword "fine dettatura"` deve funzionare, microfono compreso. Ripetere dopo un riavvio del Mac.
 3. **Daemon ucciso.** `pkill -9 -x ldictd`, poi `ldict status`: exit 3. Poi `ldict listen --stop-keyword "fine dettatura"`: riparte da solo, con il permesso di LDict e nessuna richiesta a nome del terminale. Ripetere da un'altra applicazione.
 4. **Arresto.** `ldict service stop` durante una dettatura: `listen` stampa il testo dettato ed esce con 70.
 5. **Disinstallazione.** `ldict service uninstall`, uscire e rientrare: `ldict status` dà exit 3 e `ldict listen` dice come installare. `ldict service install` rimette tutto com'era.
+6. **Diagnosi.** `ldict doctor`: exit 0 e nessun `PROBLEM`, con il microfono e la GPU attesi. Ripetere con il daemon fermo (`ldict service stop`): `daemon` è `warning` e il daemon resta fermo.
 
 ## Sviluppo
 

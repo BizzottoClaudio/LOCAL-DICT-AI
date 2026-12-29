@@ -15,6 +15,14 @@ pub trait Engine: Send {
     ///
     /// See [`LoadError`].
     fn load(&mut self, path: &Path) -> Result<Box<dyn Model>, LoadError>;
+
+    /// Where the next model would run, unless it turns out not to fit there:
+    /// see [`ModelTraits::device`]. Loads nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::NoSuchGpu`] or [`LoadError::NoEngine`].
+    fn device(&self) -> Result<String, LoadError>;
 }
 
 /// A model in memory.
@@ -126,6 +134,9 @@ pub enum LoadError {
         /// Message of the runtime.
         reason: String,
     },
+    /// This build has no engine.
+    #[error("this build has no speech engine")]
+    NoEngine,
     /// The [`Gpu`] to use is not there.
     #[error("there is no GPU named {name:?}; {}", list(available))]
     NoSuchGpu {

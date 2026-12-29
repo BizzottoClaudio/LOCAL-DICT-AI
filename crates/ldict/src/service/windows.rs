@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use ldict_ipc::NativeTransport;
+use ldict_ipc::paths::Paths;
 use ldict_ipc::windows::{Process, Stopped};
+use ldict_proto::{Check, CheckName, ErrorKind};
 use windows_registry::CURRENT_USER;
 
 use super::{internal, start_if_needed};
@@ -14,6 +16,11 @@ use crate::link::{self, Failure};
 
 /// Its values are the commands that the system executes at login.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Those of them that the user has disabled in the Task Manager have an odd
+/// first byte here. It is not documented, but it is what everybody relies on.
+const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 /// Name of our value.
 const RUN_VALUE: &str = "ldict";
@@ -95,10 +102,63 @@ fn stop(transport: &NativeTransport) -> Result<(), Failure> {
 }
 
 /// The daemon that belongs to this program.
-fn daemon_program() -> Result<PathBuf, Failure> {
+pub fn daemon_program() -> Result<PathBuf, Failure> {
     std::env::current_exe()
         .map(|program| program.with_file_name("ldictd.exe"))
         .map_err(internal)
+}
+
+/// What it means that the daemon is not running.
+pub fn stopped() -> Check {
+    const NAME: CheckName = CheckName::Daemon;
+    match daemon_program() {
+        Ok(program) if program.exists() => Check::warning(
+            NAME,
+            "not running, but `ldict listen` starts it",
+            "to start it now, run `ldict service start`",
+        ),
+        Ok(program) => Check::problem(
+            NAME,
+            ErrorKind::DaemonUnreachable,
+            format!("not running, and {} is missing", program.display()),
+            "install ldict and ldictd together, again",
+        ),
+        Err(failure) => Check::unknown(NAME, Some(failure.error_kind), failure.message),
+    }
+}
+
+/// Whether the daemon of this program is the one that starts at login.
+pub fn autostart(_paths: &Paths) -> Check {
+    const NAME: CheckName = CheckName::Autostart;
+    let value = |key| {
+        let key = CURRENT_USER.open(key)?;
+        key.get_value(run_value())
+    };
+    let registered = match value(RUN_KEY).and_then(String::try_from) {
+        Ok(command) => command,
+        Err(error) if error.code().0 == NOT_FOUND => {
+            return Check::warning(NAME, "not registered", "run `ldict service install`");
+        }
+        Err(error) => {
+            return Check::unknown(NAME, None, format!("cannot read the registry: {error}"));
+        }
+    };
+    let expected = daemon_program().map(|program| format!("\"{}\"", program.display()));
+    if !expected.is_ok_and(|expected| expected.eq_ignore_ascii_case(&registered)) {
+        return Check::warning(
+            NAME,
+            format!("it starts another daemon: {registered}"),
+            "to use the one of this ldict, run `ldict service install`",
+        );
+    }
+    if value(APPROVED_KEY).is_ok_and(|state| state.first().is_some_and(|byte| byte % 2 == 1)) {
+        return Check::warning(
+            NAME,
+            "registered, but disabled in Windows",
+            "enable it in the Task Manager, Startup apps",
+        );
+    }
+    Check::ok(NAME, registered)
 }
 
 /// A daemon started by this process.

@@ -8,6 +8,7 @@
 //! | `Listen` | `Event`, any number; `Warning` | `Event(End)` |
 //! | `Stop`, `Cancel` | | `Done` |
 //! | `Status` | | `Status` |
+//! | `Examine` | `Program`, then `Check`, any number | `Done` |
 //! | `ListDevices` | | `Devices` |
 //! | `ListModels` | | `Models` |
 //! | `PullModel` | `Pull`, any number | `Done` |
@@ -22,6 +23,9 @@
 //! closing it cancels the session. The same goes for a `PullModel`, which can be
 //! resumed. If the connection ends before the terminal reply, the daemon died.
 //!
+//! `ldictd --examine` prints the replies to an `Examine` on its stdout, for when
+//! there is no daemon to ask.
+//!
 //! New commands and fields are added here, together with a new
 //! [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION); there is no negotiation.
 
@@ -30,6 +34,7 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 
 use crate::devices::InputDevice;
+use crate::doctor::Check;
 use crate::event::{ErrorKind, ListenEvent, SessionId};
 use crate::models::{ModelInfo, PullProgress};
 
@@ -51,6 +56,9 @@ pub enum Request {
     },
     /// Describe the daemon.
     Status,
+    /// Look for what could prevent from dictating, without opening the
+    /// microphone or loading a model.
+    Examine,
     /// Describe the microphones, without opening any.
     ListDevices,
     /// Describe every model of the catalog.
@@ -118,6 +126,10 @@ pub enum Reply {
     Done,
     /// Answer to `status`.
     Status(StatusReport),
+    /// Who is answering an `Examine`. Sent at once.
+    Program(ProgramInfo),
+    /// One outcome of an `Examine`, as soon as it is known.
+    Check(Check),
     /// Answer to `devices list`, in the order of the system.
     Devices(Vec<InputDevice>),
     /// The catalog, in its order.
@@ -131,6 +143,15 @@ pub enum Reply {
         /// Explanation for a person.
         message: String,
     },
+}
+
+/// The program that answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramInfo {
+    /// Its version.
+    pub version: String,
+    /// Its PID.
+    pub process: u32,
 }
 
 /// State of the daemon.

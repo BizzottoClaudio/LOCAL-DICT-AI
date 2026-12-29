@@ -1,4 +1,5 @@
-//! `ldict service` and the daemon that the other commands start.
+//! `ldict service`, the daemon that the other commands start and what
+//! `ldict doctor` tells of them.
 //!
 //! Every test has its own copy of the programs, its own data and its own value
 //! in the registry. The daemons are not children of the tests: a job makes sure
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use ldict_ipc::windows::Process as SystemProcess;
 use ldict_ipc::{NativeTransport, Transport};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use win32job::{ExtendedLimitInfo, Job};
 use windows_registry::CURRENT_USER;
@@ -26,6 +27,10 @@ use windows_registry::CURRENT_USER;
 use crate::support::{Daemon, Finished, Home, Process, cli_program, dictation, eventually};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Where Windows writes what the user has disabled.
+const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 /// What a copy of this program has to do: see [`child`].
 const ROLE: &str = "LDICT_TEST_ROLE";
@@ -173,8 +178,10 @@ impl Installation {
 impl Drop for Installation {
     /// Also after a failure. Must not panic.
     fn drop(&mut self) {
-        if let Ok(key) = CURRENT_USER.options().read().write().open(RUN_KEY) {
-            let _ = key.remove_value(&self.value);
+        for key in [RUN_KEY, APPROVED_KEY] {
+            if let Ok(key) = CURRENT_USER.options().read().write().open(key) {
+                let _ = key.remove_value(&self.value);
+            }
         }
         let transport = NativeTransport::new(self.home.path());
         // One that was still starting may take the place of the first.
@@ -492,4 +499,61 @@ fn install_can_be_repeated_and_uninstall_leaves_the_data() {
     assert_eq!(others(), before);
     assert!(installation.home.path().join("config.toml").exists());
     assert_eq!(installation.listened(), 1);
+}
+
+#[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
+fn doctor_tells_what_starts_at_login_and_changes_nothing() {
+    let installation = Installation::new();
+    let assert_autostart = |directory: &Path, status: &str, message: &str, remedy: &str| {
+        let mut doctor = installation.cli_in(directory, &["doctor", "--format", "json"]);
+        let finished = Process::spawn(&mut doctor).finish();
+        let report: Value = serde_json::from_str(&finished.stdout).unwrap();
+        let check = &report["checks"][2];
+        assert_eq!(check["check"], "autostart");
+        assert_eq!(check["status"], status, "{check}");
+        assert!(
+            check["message"].as_str().unwrap().contains(message),
+            "{check}"
+        );
+        assert!(
+            check["remedy"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(remedy),
+            "{check}"
+        );
+        report["checks"][1]["status"].as_str().unwrap().to_owned()
+    };
+    let here = installation.directory.path();
+    let install = "ldict service install";
+    // It could be started, but it is not up to `doctor`.
+    let daemon = assert_autostart(here, "warning", "not registered", install);
+    assert_eq!(daemon, "warning");
+    installation.assert_no_daemon();
+    assert_eq!(installation.registered(), None);
+
+    installation.run(&["service", "install"]).assert(0, "");
+    let program = here.join("ldictd.exe");
+    let program = program.to_str().unwrap();
+    let registered = installation.registered();
+    let daemon = assert_autostart(here, "ok", program, "");
+    assert_eq!(daemon, "ok");
+
+    let elsewhere = here.join("elsewhere");
+    installation.copy_programs(&elsewhere);
+    assert_autostart(&elsewhere, "warning", program, install);
+    assert_eq!(installation.registered(), registered);
+
+    // As the Task Manager does.
+    let approved = CURRENT_USER.create(APPROVED_KEY).unwrap();
+    let mut state = [0; 12];
+    for (first, status, remedy) in [(3, "warning", "Task Manager"), (2, "ok", "")] {
+        state[0] = first;
+        let kind = windows_registry::Type::Bytes;
+        approved
+            .set_bytes(&installation.value, kind, &state)
+            .unwrap();
+        assert_autostart(here, status, "", remedy);
+    }
 }

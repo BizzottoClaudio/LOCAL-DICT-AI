@@ -4,8 +4,9 @@
 //! from there. Started from a shell, the daemon would use the permission of the
 //! terminal, or ask for it in its name.
 //!
-//! Until `ldict doctor` exists, `scripts/macos/bundle.sh` starts the bundle
-//! with one of the arguments of [`command`], as a job of its own.
+//! `ldict doctor` starts the bundle with one of the arguments of [`command`], as
+//! a job of its own: also without a daemon, or with one that has not noticed the
+//! answer of the user.
 
 use std::env;
 use std::error::Error;
@@ -14,7 +15,6 @@ use std::os::unix::process::parent_id;
 use std::path::Path;
 use std::time::Duration;
 
-use ldict_engine::OpenError;
 use ldict_engine::microphone::{permission, request_permission};
 
 /// How long the user has to answer the prompt.
@@ -36,7 +36,7 @@ pub fn command() -> Result<bool, Box<dyn Error>> {
         return Ok(false);
     };
     if argument == "--microphone-permission" {
-        writeln!(io::stdout(), "{}", describe(&permission()))?;
+        writeln!(io::stdout(), "{}", permission())?;
         if is_borrowed() {
             writeln!(io::stderr(), "ldictd: {BORROWED}")?;
         }
@@ -44,22 +44,11 @@ pub fn command() -> Result<bool, Box<dyn Error>> {
         if is_borrowed() {
             return Err(format!("not asking: {BORROWED}").into());
         }
-        let answer = request_permission(ANSWER_TIMEOUT);
-        writeln!(io::stdout(), "{}", describe(&answer))?;
-        answer?;
+        request_permission(ANSWER_TIMEOUT)?;
     } else {
         return Ok(false);
     }
     Ok(true)
-}
-
-fn describe(permission: &Result<(), OpenError>) -> &'static str {
-    match permission {
-        Ok(()) => "authorized",
-        Err(OpenError::PermissionDenied) => "denied",
-        Err(OpenError::PermissionNotDetermined) => "not determined",
-        Err(OpenError::NotConnected | OpenError::Unavailable(_)) => "unknown",
-    }
 }
 
 const BORROWED: &str = "not started by launchd from its bundle, so macOS attributes the \

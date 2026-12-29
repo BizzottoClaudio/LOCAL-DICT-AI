@@ -5,6 +5,7 @@
 //! | control (the caller of [`Daemon::run`]) | [`Machine`], the queues of the others, the configuration | small files: configuration, sizes of the models |
 //! | `audio` | microphone, voice detector, segmenter | listing the microphones to choose one, opening and closing it |
 //! | `devices` | nothing | listing the microphones for the clients |
+//! | `examine`, one for each `ldict doctor` | nothing | listing the microphones, small files |
 //! | `engine` | engine and model | loading, decoding, deleting a model |
 //! | `pull`, one for each download | the file being downloaded | network, disk |
 //! | `accept` | listener | waiting for clients |
@@ -28,6 +29,7 @@ mod audio;
 mod clients;
 mod devices;
 mod engine;
+pub mod examine;
 mod models;
 mod run;
 #[cfg(test)]
@@ -46,7 +48,9 @@ use std::time::{Duration, Instant};
 use ldict_core::matcher::StopMatcher;
 use ldict_core::segmenter::SegmenterConfig;
 use ldict_core::session::{ClientId, Effect, Input, Listen, LoadId, Machine, RunId, SessionConfig};
-use ldict_engine::{AudioSource, Clock, DecodeOptions, Engine, ModelTraits, Vad};
+use ldict_engine::{
+    AudioSource, Clock, DecodeOptions, DeviceList, Engine, LoadError, ModelTraits, Vad,
+};
 use ldict_ipc::{Connection, ConnectionWriter, Listener};
 use ldict_models::{Model, Store};
 use ldict_proto::options::{check_language, check_vocabulary};
@@ -55,10 +59,11 @@ use ldict_proto::{
     StatusReport, StopReason,
 };
 
-use crate::config;
+use crate::config::{self, Config};
 use audio::{AudioCommand, AudioWorker};
 use devices::Choice;
 use engine::{EngineCommand, EngineWorker};
+use examine::Examiner;
 use models::{Pull, Refusal};
 use run::RunData;
 
@@ -91,12 +96,9 @@ pub struct Settings {
     /// The language of the sessions that do not choose one, and the terms
     /// added to those of every session.
     pub decode: DecodeOptions,
-    /// Model of the sessions that do not choose one: an id or a path, as in
-    /// the configuration.
-    pub model: Option<String>,
-    /// Id or name of the microphone of the sessions that do not choose one, if
-    /// it is connected.
-    pub device: Option<String>,
+    /// Where the rest comes from. Of this, the daemon uses the model and the
+    /// microphone of the sessions that do not choose one.
+    pub config: Config,
     /// Changed by `models default`, and named in the errors that the user can
     /// solve by editing it.
     pub config_file: PathBuf,
@@ -207,7 +209,8 @@ impl Daemon {
 
         // The shutdown does not wait for it: there will be nobody to answer.
         let (device_queue, waiting) = mpsc::channel();
-        let (list, inbox_) = (source.devices(), inbox.clone());
+        let device_list = source.devices();
+        let (list, inbox_) = (device_list.clone(), inbox.clone());
         thread::Builder::new()
             .name("devices".into())
             .spawn(move || devices::answer(&*list, &waiting, &inbox_))?;
@@ -216,6 +219,8 @@ impl Daemon {
         let worker = AudioWorker::new(source, vad, settings.segmenter.clone(), inbox.clone());
         spawn("audio", &busy, move || worker.run(&commands))?;
 
+        // Now, because later the engine can be busy for long.
+        let gpu = engine.device();
         let (engine_queue, commands) = mpsc::channel();
         let worker = EngineWorker::new(engine, models.clone(), inbox.clone());
         spawn("engine", &busy, move || worker.run(&commands))?;
@@ -235,6 +240,8 @@ impl Daemon {
             audio,
             engine: engine_queue,
             devices: device_queue,
+            device_list,
+            gpu,
             accepting: true,
             silent: HashSet::new(),
             clients: HashMap::new(),
@@ -290,6 +297,9 @@ struct Control {
     engine: Sender<EngineCommand>,
     /// Who waits for the list of the microphones.
     devices: Sender<ClientId>,
+    device_list: Arc<dyn DeviceList>,
+    /// Where the models run, according to the engine when the daemon started.
+    gpu: Result<String, LoadError>,
     /// Clients can still connect.
     accepting: bool,
     /// The connections that have not asked for anything yet.
@@ -442,17 +452,19 @@ impl Control {
             Request::Stop { session_id } => self.input(Input::Stop { client, session_id }),
             Request::Cancel { session_id } => self.input(Input::Cancel { client, session_id }),
             Request::Status => self.reply(client, Reply::Status(self.status())),
+            Request::Examine => {
+                if let Err(refusal) = self.examine(client) {
+                    self.reply(client, refusal.into());
+                }
+            }
             Request::ListDevices => match self.require_running() {
                 // The thread lives as long as the queue.
                 Ok(()) => drop(self.devices.send(client)),
                 Err(refusal) => self.reply(client, refusal.into()),
             },
             Request::ListModels => {
-                let default = self.settings.model.as_deref();
-                let default = default.and_then(|model| {
-                    let found = self.models.find(model);
-                    found.or_else(|| self.models.model_at(Path::new(model)))
-                });
+                let default = self.settings.config.model.as_deref();
+                let default = default.and_then(|model| models::known(&self.models, model));
                 let reply = models::list(&self.models, default);
                 self.reply(client, reply.map_or_else(Into::into, Reply::Models));
             }
@@ -496,6 +508,31 @@ impl Control {
         Ok(())
     }
 
+    /// On another thread, because the audio system may not answer. The shutdown
+    /// does not wait for it.
+    fn examine(&mut self, client: ClientId) -> Result<(), Refusal> {
+        self.require_running()?;
+        self.reply(client, Reply::Program(examine::this_program()));
+        let examiner = Examiner {
+            devices: self.device_list.clone(),
+            models: self.models.clone(),
+            config_file: self.settings.config_file.clone(),
+            running: Some(self.settings.config.clone()),
+        };
+        let (gpu, inbox) = (self.gpu.clone(), self.inbox.clone());
+        thread::Builder::new()
+            .name("examine".into())
+            .spawn(move || {
+                let answer = |reply| {
+                    let _ = inbox.send(Message::Answer { client, reply });
+                };
+                examiner.run(|_| gpu, |check| answer(Reply::Check(check)));
+                answer(Reply::Done);
+            })
+            .map(drop)
+            .map_err(|error| Refusal::new(ErrorKind::Internal, error.to_string()))
+    }
+
     fn pull(&mut self, client: ClientId, id: &str) -> Result<(), Refusal> {
         let model = self.known(id)?;
         self.require_running()?;
@@ -528,7 +565,7 @@ impl Control {
             Refusal::new(error_kind, error.to_string())
         })?;
         log::info!("default model: {id}");
-        self.settings.model = Some(model.id.into());
+        self.settings.config.model = Some(model.id.into());
         Ok(())
     }
 
@@ -628,7 +665,10 @@ impl Control {
         let matcher = StopMatcher::new(&request.stop_keywords, request.keep_keyword)
             .map_err(|error| Refusal::new(ErrorKind::Usage, error.to_string()))?;
         let options = self.options(&mut request)?;
-        let model = request.model.as_ref().or(self.settings.model.as_ref());
+        let model = request
+            .model
+            .as_ref()
+            .or(self.settings.config.model.as_ref());
         let model = model.ok_or_else(|| {
             Refusal::new(
                 ErrorKind::ModelUnavailable,
@@ -644,7 +684,8 @@ impl Control {
         }
         let choice = |required| move |wanted| Choice { wanted, required };
         let microphone = request.device.map(choice(true));
-        let microphone = microphone.or_else(|| self.settings.device.clone().map(choice(false)));
+        let microphone =
+            microphone.or_else(|| self.settings.config.device.clone().map(choice(false)));
         let duration = |ms: std::num::NonZeroU64| Duration::from_millis(ms.get());
         let listen = Listen {
             client,
@@ -822,6 +863,8 @@ impl Control {
             }
             Reply::Event(ListenEvent::ModelReady | ListenEvent::Ready { .. })
             | Reply::Warning { .. }
+            | Reply::Program(_)
+            | Reply::Check(_)
             | Reply::Pull(_) => false,
             Reply::Done
             | Reply::Status(_)

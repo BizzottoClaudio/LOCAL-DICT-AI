@@ -25,6 +25,10 @@ use macos as system;
 #[cfg(windows)]
 use windows as system;
 
+pub use system::{autostart, daemon_program, stopped};
+#[cfg(target_os = "macos")]
+pub use system::{permission, request_microphone};
+
 /// How long the daemon can take to listen. Normally it takes a fraction of a
 /// second, but a new program may have to wait for the antivirus.
 const START_LIMIT: Duration = Duration::from_secs(20);
@@ -108,6 +112,12 @@ fn reason(log: &str, id: u32) -> Option<String> {
         reason.push_str(line);
     }
     Some(reason.trim_end().into())
+}
+
+/// Windows never asks: nobody can be waiting for this.
+#[cfg(windows)]
+pub fn request_microphone() -> Result<(), Failure> {
+    Ok(())
 }
 
 fn internal(message: impl Display) -> Failure {

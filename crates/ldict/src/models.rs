@@ -96,7 +96,9 @@ fn pull(id: String, format: ReportFormat, start: Start) -> ExitCode {
                 | Reply::Warning { .. }
                 | Reply::Status(_)
                 | Reply::Devices(_)
-                | Reply::Models(_),
+                | Reply::Models(_)
+                | Reply::Program(_)
+                | Reply::Check(_),
             ) => Failure::unexpected_reply(),
             Err(_) if cancellation.is_cancelled() => {
                 meter.close();
