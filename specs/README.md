@@ -21,7 +21,7 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | Spec | Macchina | Dipende da | Stato |
 |---|---|---|---|
 | 01 fondamenta | Mac | - | integrata |
-| 02 spike permesso microfono | Mac | - | integrata; mancano le prove dell'utente |
+| 02 spike permesso microfono | Mac | - | integrata; superato: il permesso resta dopo aggiornamento e riavvio (29/12/2026) |
 | 03 spike runtime Windows | PC-HOME | - | integrata; mancano le prove dell'utente |
 | 04 normalizzatore, matcher, segmentatore | Mac | 01 | integrata |
 | 05 macchina a stati | Mac | 01 | integrata |
@@ -30,9 +30,11 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 08 daemon e CLI | Mac | 04, 05, 06 | integrata |
 | 08b correzioni daemon | PC-HOME | 08 | integrata |
 | 09 motore e VAD | Mac | 03, 08 | integrata |
-| 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; prima dettatura reale riuscita il 29/12/2026; mancano aggiornamento, riavvio e checklist |
+| 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; dettatura reale, aggiornamento e riavvio riusciti il 29/12/2026; manca la checklist |
 | 11 catalogo e download | PC-HOME | 03 | integrata |
 | 12 comandi dei modelli | PC-HOME | 09, 11 | integrata |
 | 13 GPU, lingua e vocabolario | PC-HOME | 12 | integrata |
 | 14 scelta del microfono | PC-HOME | 10, 13 | integrata |
 | 15 servizio Windows e avvio automatico | PC-HOME | 12, 14 | integrata; `service install` reale da provare, Defender può bloccarlo |
+| 16 servizio macOS e avvio automatico | Mac | 15 | in corso |
+| 17 idle unload, silenzio finale, stdin | PC-HOME | 15 | in corso |
