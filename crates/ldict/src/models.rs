@@ -5,21 +5,21 @@ use std::io::{self, IsTerminal, Write};
 use ldict_proto::{ExitCode, ModelFile, ModelInfo, PullProgress, Reply, Request};
 
 use crate::arguments::{ModelsCommand, ReportFormat};
-use crate::link::{self, Failure};
+use crate::link::{self, Failure, Start};
 use crate::watch::Cancellation;
 use crate::{ask, command, diagnose, fail, output_failed, print, print_report};
 
-pub fn run(models: ModelsCommand) -> ExitCode {
+pub fn run(models: ModelsCommand, start: Start) -> ExitCode {
     match models {
-        ModelsCommand::List { format } => list(format),
-        ModelsCommand::Pull { id, format } => pull(id, format),
-        ModelsCommand::Rm { id } => command(&Request::RemoveModel { id }),
-        ModelsCommand::Default { id } => command(&Request::SetDefaultModel { id }),
+        ModelsCommand::List { format } => list(format, start),
+        ModelsCommand::Pull { id, format } => pull(id, format, start),
+        ModelsCommand::Rm { id } => command(&Request::RemoveModel { id }, start),
+        ModelsCommand::Default { id } => command(&Request::SetDefaultModel { id }, start),
     }
 }
 
-fn list(format: ReportFormat) -> ExitCode {
-    match ask(&Request::ListModels) {
+fn list(format: ReportFormat, start: Start) -> ExitCode {
+    match ask(&Request::ListModels, start) {
         Ok(Reply::Models(models)) => print_report(&models, format, |models| table(models)),
         Ok(_) => fail(&Failure::unexpected_reply()),
         Err(failure) => fail(&failure),
@@ -52,7 +52,7 @@ fn table(models: &[ModelInfo]) -> String {
 }
 
 /// Closing the connection cancels the download, which can be resumed.
-fn pull(id: String, format: ReportFormat) -> ExitCode {
+fn pull(id: String, format: ReportFormat, start: Start) -> ExitCode {
     let cancellation = match Cancellation::watch() {
         Ok(cancellation) => cancellation,
         Err(error) => {
@@ -60,7 +60,7 @@ fn pull(id: String, format: ReportFormat) -> ExitCode {
             return ExitCode::Internal;
         }
     };
-    let (mut replies, writer) = match link::send(&Request::PullModel { id }) {
+    let (mut replies, writer) = match link::send(&Request::PullModel { id }, start) {
         Ok(link) => link,
         Err(failure) => return fail(&failure),
     };

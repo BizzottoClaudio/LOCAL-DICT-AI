@@ -60,6 +60,9 @@ jobs:
       - *test-plain
       - *clippy-scripted
       - *test
+      # They write to the registry, so they are not run unless asked.
+      - if: runner.os == 'Windows'
+        run: "cargo test --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored"
       # The real microphone. It is not on Linux because it would need ALSA.
       - run: cargo clippy --workspace --all-targets --locked --features ldictd/microphone,ldict-engine/fake-microphone -- -D warnings
       - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone

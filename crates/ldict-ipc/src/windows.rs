@@ -14,9 +14,13 @@ use windows_sys::Win32::Foundation::{
 use crate::{BindError, ConnectError, Connection, ConnectionWriter, Listener, Transport};
 use sys::{Event, Pipe};
 
+mod stop;
 mod sys;
 #[cfg(test)]
 mod tests;
+
+pub use stop::{StopError, Stopped};
+pub use sys::Process;
 
 /// Most bytes handed to the system in one write.
 ///
@@ -103,6 +107,41 @@ impl PipeTransport {
             )),
         }
     }
+
+    /// The client side of a new connection, to a daemon of the current user.
+    fn open(&self, timeout: Duration) -> Result<Pipe, ConnectError> {
+        // `None` is a deadline too far to be represented.
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            match Pipe::open(&self.name) {
+                Ok(pipe) => {
+                    let owner = pipe.owner()?;
+                    if owner != sys::current_user()? {
+                        let message = format!("the pipe of the daemon belongs to {owner}");
+                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, message).into());
+                    }
+                    return Ok(pipe);
+                }
+                Err(error) => match code(&error) {
+                    Some(ERROR_FILE_NOT_FOUND) => return Err(ConnectError::NotRunning),
+                    Some(ERROR_PIPE_BUSY) => {}
+                    _ => return Err(error.into()),
+                },
+            }
+            // Either other clients are in front of this one, or only the
+            // connections of a daemon that no longer listens are left.
+            if !sys::exists(&self.guard_name()) {
+                return Err(ConnectError::NotRunning);
+            }
+            let left = deadline.map_or(LIVENESS_CHECK, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            if left.is_zero() {
+                return Err(ConnectError::TimedOut);
+            }
+            sys::wait_for_instance(&self.name, left.min(LIVENESS_CHECK));
+        }
+    }
 }
 
 impl Transport for PipeTransport {
@@ -125,37 +164,7 @@ impl Transport for PipeTransport {
     }
 
     fn connect(&self, timeout: Duration) -> Result<Connection, ConnectError> {
-        // `None` is a deadline too far to be represented.
-        let deadline = Instant::now().checked_add(timeout);
-        loop {
-            match Pipe::open(&self.name) {
-                Ok(pipe) => {
-                    let owner = pipe.owner()?;
-                    if owner != sys::current_user()? {
-                        let message = format!("the pipe of the daemon belongs to {owner}");
-                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, message).into());
-                    }
-                    return Ok(connection(pipe)?);
-                }
-                Err(error) => match code(&error) {
-                    Some(ERROR_FILE_NOT_FOUND) => return Err(ConnectError::NotRunning),
-                    Some(ERROR_PIPE_BUSY) => {}
-                    _ => return Err(error.into()),
-                },
-            }
-            // Either other clients are in front of this one, or only the
-            // connections of a daemon that no longer listens are left.
-            if !sys::exists(&self.guard_name()) {
-                return Err(ConnectError::NotRunning);
-            }
-            let left = deadline.map_or(LIVENESS_CHECK, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
-            if left.is_zero() {
-                return Err(ConnectError::TimedOut);
-            }
-            sys::wait_for_instance(&self.name, left.min(LIVENESS_CHECK));
-        }
+        Ok(connection(self.open(timeout)?)?)
     }
 }
 

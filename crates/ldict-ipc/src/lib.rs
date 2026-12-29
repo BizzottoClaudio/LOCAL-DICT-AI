@@ -27,6 +27,12 @@ pub type NativeTransport = unix::UnixTransport;
 #[cfg(windows)]
 pub type NativeTransport = windows::PipeTransport;
 
+/// Written instead of a request, asks the daemon to shut down.
+///
+/// It does not belong to the protocol, and must never change: this way a client
+/// can stop a daemon of any other version.
+pub const SHUT_DOWN: &[u8] = b"shut down\n";
+
 /// An address where one daemon listens and clients connect.
 pub trait Transport: Send + Sync {
     /// Becomes the only daemon at this address.

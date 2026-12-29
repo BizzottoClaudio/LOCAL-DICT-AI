@@ -16,8 +16,8 @@ use log::LevelFilter;
 /// default) or `debug`.
 const LEVEL_VARIABLE: &str = "LDICT_LOG";
 
-/// Sends the log of this process to `ldictd.log` in the given directory.
-pub fn start(directory: &Path) -> Result<(), Box<dyn Error>> {
+/// Sends the log of this process to a file.
+pub fn start(file: &Path) -> Result<(), Box<dyn Error>> {
     let level = match std::env::var(LEVEL_VARIABLE) {
         Ok(level) => level
             .parse()
@@ -25,12 +25,14 @@ pub fn start(directory: &Path) -> Result<(), Box<dyn Error>> {
         Err(_) => LevelFilter::Info,
     };
 
-    fs::create_dir_all(directory)?;
+    if let Some(directory) = file.parent() {
+        fs::create_dir_all(directory)?;
+    }
     let mut options = OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(directory.join("ldictd.log"))?;
+    let file = options.open(file)?;
 
     env_logger::Builder::new()
         // Libraries do not know what must stay out of the log.

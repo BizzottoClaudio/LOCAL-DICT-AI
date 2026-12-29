@@ -36,7 +36,8 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            log::error!("{error}");
+            // The CLI that started it looks for this line, to tell the reason.
+            log::error!("process {}: {error}", std::process::id());
             // `eprintln` panics if nobody can read it.
             let _ = writeln!(io::stderr(), "ldictd: {error}");
             ExitCode::FAILURE
@@ -50,7 +51,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let paths = Paths::from_env()?;
-    logging::start(&paths.logs)?;
+    logging::start(&paths.log_file())?;
     log::info!(
         "ldictd {} starting, process {}",
         env!("CARGO_PKG_VERSION"),
@@ -90,8 +91,8 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let daemon = Daemon::new(backends, settings);
     let shutdown = daemon.shutdown_handle();
-    // SIGINT, SIGTERM and SIGHUP; on Windows the events of a console, if the
-    // daemon has one. Being told about the end of the Windows session would
+    // SIGINT, SIGTERM and SIGHUP; on Windows, where `ldict service stop` uses
+    // the pipe instead, the events of a console, if the daemon has one. Being told about the end of the Windows session would
     // take a window, hence unsafe code.
     ctrlc::set_handler(move || shutdown.shut_down())?;
     #[cfg(feature = "scripted")]

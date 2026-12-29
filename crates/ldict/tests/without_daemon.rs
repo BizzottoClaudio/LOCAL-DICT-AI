@@ -62,6 +62,8 @@ fn usage_errors_exit_2_with_nothing_on_stdout() {
         &["models"],
         &["models", "pull"],
         &["models", "rm", "a", "b"],
+        &["service"],
+        &["service", "status"],
     ] {
         let output = ldict(home.path(), arguments);
         assert_output(&output, 2, "");
@@ -75,15 +77,15 @@ fn usage_errors_exit_2_with_nothing_on_stdout() {
 fn missing_daemon_exits_3() {
     let home = tempfile::tempdir().unwrap();
     for arguments in [
-        &["listen"][..],
+        &["listen", "--no-start"][..],
         &["stop"],
         &["cancel"],
         &["status"],
-        &["devices", "list"],
-        &["models", "list"],
-        &["models", "pull", "whisper-small"],
-        &["models", "rm", "whisper-small"],
-        &["models", "default", "whisper-small"],
+        &["devices", "list", "--no-start"],
+        &["models", "list", "--no-start"],
+        &["models", "pull", "whisper-small", "--no-start"],
+        &["models", "rm", "whisper-small", "--no-start"],
+        &["models", "default", "whisper-small", "--no-start"],
     ] {
         let output = ldict(home.path(), arguments);
         assert_output(&output, 3, "");
@@ -91,7 +93,7 @@ fn missing_daemon_exits_3() {
         assert_eq!(stderr, "ldict: the daemon is not running\n");
     }
 
-    let output = ldict(home.path(), &["listen", "--format", "jsonl"]);
+    let output = ldict(home.path(), &["listen", "--no-start", "--format", "jsonl"]);
     assert_eq!(output.status.code(), Some(3));
     let end: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(end["event"], "end");
@@ -123,4 +125,34 @@ fn daemon_that_dies_exits_70_with_the_text_received() {
     assert_output(&answered_with(unexpected, &["listen"]), 70, "Uno, due.\n");
 
     assert_output(&answered_with(Vec::new(), &["status"]), 70, "");
+}
+
+#[test]
+#[cfg(not(windows))]
+fn service_is_only_for_windows() {
+    let home = tempfile::tempdir().unwrap();
+    for command in ["install", "uninstall", "start", "stop", "restart"] {
+        let output = ldict(home.path(), &["service", command]);
+        assert_output(&output, 2, "");
+        if cfg!(target_os = "macos") {
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("scripts/macos/bundle.sh"), "{stderr}");
+        }
+    }
+}
+
+/// As when the id of a daemon has been given to another process.
+#[test]
+#[cfg(windows)]
+fn stop_does_not_touch_a_process_that_is_not_the_daemon() {
+    for command in ["stop", "restart"] {
+        let home = tempfile::tempdir().unwrap();
+        // The process that listens is this one.
+        let _listener = NativeTransport::new(home.path()).bind().unwrap();
+        let output = ldict(home.path(), &["service", command]);
+        assert_output(&output, 70, "");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let id = std::process::id();
+        assert!(stderr.contains(&format!("process {id} is not")), "{stderr}");
+    }
 }
