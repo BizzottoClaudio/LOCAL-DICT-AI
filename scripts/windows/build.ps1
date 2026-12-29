@@ -141,7 +141,7 @@ function Uninstall {
     $action = 'stop'
     if ($run.ldict -eq "`"$Destination\ldictd.exe`"") { $action = 'uninstall' }
     Invoke-Ldict $Destination 'service', $action
-    if ($LASTEXITCODE) { Fail 'nothing was removed' }
+    if ($LASTEXITCODE) { Fail 'the daemon does not stop: the programs were not removed' }
     Remove-Files '', '.old', '.new'
     if (-not (Get-ChildItem -Force -LiteralPath $Destination)) { Remove-Item -LiteralPath $Destination }
     Write-Output 'removed the programs; configuration, models and logs are still there'
