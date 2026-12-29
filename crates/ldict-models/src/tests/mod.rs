@@ -621,17 +621,18 @@ proptest! {
         if let Some(bytes) = left {
             fixture.leave_part(&bytes);
         }
-        let mut done = false;
-        for _ in 0..attempts {
-            done = fixture.pull().is_ok();
+        let mut result = fixture.pull();
+        for _ in 1..attempts {
             prop_assert!(fixture.final_file_is_right_or_absent());
-            prop_assert_eq!(done, fixture.store.path(&fixture.model).exists());
-            if done {
+            prop_assert_eq!(result.is_ok(), fixture.store.path(&fixture.model).exists());
+            if result.is_ok() {
                 break;
             }
+            result = fixture.pull();
         }
         // Each attempt uses up at least one fault, so the last one is honest.
-        prop_assert!(done);
+        prop_assert!(result.is_ok(), "{:?}", result);
+        prop_assert!(fixture.final_file_is_right_or_absent());
     }
 }
 

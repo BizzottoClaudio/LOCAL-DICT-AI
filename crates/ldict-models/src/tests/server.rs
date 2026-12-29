@@ -1,7 +1,8 @@
 //! An HTTP server that answers as a closure tells it to.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -66,13 +67,16 @@ impl Reply {
     }
 }
 
+/// Stops when dropped: the tests start hundreds, and macOS allows a process
+/// only 256 open files by default.
 pub struct Server {
     pub url: String,
+    address: SocketAddr,
+    stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<Request>>>,
 }
 
 impl Server {
-    /// Lives until the test process ends.
     pub fn start(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
         Self::listen(None, answer)
     }
@@ -89,13 +93,19 @@ impl Server {
         mut answer: impl FnMut(&Request) -> Reply + Send + 'static,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let address = listener.local_addr().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
         let scheme = if tls.is_some() { "https" } else { "http" };
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
         thread::spawn(move || {
             let mut open = Vec::new();
-            for stream in listener.incoming().map_while(Result::ok) {
+            for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let stream = stream.expect("the test server cannot accept");
                 let mut stream: Box<dyn Stream> = match &tls {
                     None => Box::new(stream),
                     Some(config) => {
@@ -116,7 +126,9 @@ impl Server {
             }
         });
         Self {
-            url: format!("{scheme}://127.0.0.1:{port}"),
+            url: format!("{scheme}://{address}"),
+            address,
+            stopped,
             requests,
         }
     }
@@ -131,6 +143,14 @@ impl Server {
             .iter()
             .map(|request| request.start)
             .collect()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        // Wakes up the thread that accepts.
+        let _ = TcpStream::connect(self.address);
     }
 }
 
