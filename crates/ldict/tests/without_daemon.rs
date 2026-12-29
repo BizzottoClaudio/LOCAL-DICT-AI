@@ -57,6 +57,9 @@ fn usage_errors_exit_2_with_nothing_on_stdout() {
         &["listen", "--device", "x"],
         &["stop", "--session"],
         &["status", "--format", "jsonl"],
+        &["models"],
+        &["models", "pull"],
+        &["models", "rm", "a", "b"],
     ] {
         let output = ldict(home.path(), arguments);
         assert_output(&output, 2, "");
@@ -69,7 +72,16 @@ fn usage_errors_exit_2_with_nothing_on_stdout() {
 #[test]
 fn missing_daemon_exits_3() {
     let home = tempfile::tempdir().unwrap();
-    for arguments in [&["listen"][..], &["stop"], &["cancel"], &["status"]] {
+    for arguments in [
+        &["listen"][..],
+        &["stop"],
+        &["cancel"],
+        &["status"],
+        &["models", "list"],
+        &["models", "pull", "whisper-small"],
+        &["models", "rm", "whisper-small"],
+        &["models", "default", "whisper-small"],
+    ] {
         let output = ldict(home.path(), arguments);
         assert_output(&output, 3, "");
         let stderr = String::from_utf8(output.stderr).unwrap();
