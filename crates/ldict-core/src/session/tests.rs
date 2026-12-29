@@ -81,6 +81,7 @@ fn decoded(segment: u64, text: &str, keyword: Option<&str>) -> Input {
 
 fn decode_failed(segment: u64) -> Input {
     Input::DecodeFailed {
+        load: LOAD,
         run: RUN,
         segment: SegmentId(segment),
         message: "boom".into(),
@@ -494,7 +495,6 @@ fn cancel_discards_the_text_in_any_phase() {
 
         // The engine answers too late.
         assert_eq!(machine.handle(decoded(1, "mondo", None)), []);
-        assert_eq!(machine.handle(decode_failed(1)), []);
         assert_eq!(model_state(&machine), ModelState::Loaded);
     }
 }
@@ -740,6 +740,55 @@ fn the_shorter_timeout_wins_when_both_expire_in_the_same_block() {
 }
 
 #[test]
+fn no_speech_expired_before_max_duration_is_the_reason_if_the_text_is_empty() {
+    let listen = || Listen {
+        max_duration: Some(Duration::from_secs(10)),
+        ..no_speech_after(5)
+    };
+    // Expired in distinct blocks of audio, or in the same one.
+    for blocks in [&[5, 7, 10][..], &[10]] {
+        let draining = || {
+            let mut machine = listening(listen());
+            machine.handle(opened());
+            machine.handle(closed(0));
+            let effects: Vec<_> = blocks
+                .iter()
+                .flat_map(|at| machine.handle(advanced(secs(*at))))
+                .collect();
+            assert_eq!(effects, [STOP_CAPTURE]);
+            machine.handle(audio_closed());
+            machine
+        };
+        assert_eq!(
+            draining().handle(decoded(0, "", None)),
+            over("", StopReason::NoSpeech)
+        );
+        assert_eq!(
+            draining().handle(decoded(0, "ciao", None))[1..],
+            over("ciao", StopReason::Timeout)
+        );
+    }
+
+    // Without a no-speech timeout there is nothing else to report.
+    let mut machine = listening(Listen {
+        no_speech_timeout: None,
+        ..listen()
+    });
+    machine.handle(advanced(secs(10)));
+    assert_eq!(
+        machine.handle(audio_closed()),
+        over("", StopReason::Timeout)
+    );
+
+    // A stop is a cause of its own.
+    let mut machine = listening(listen());
+    machine.handle(opened());
+    machine.handle(advanced(secs(6)));
+    machine.handle(stop(None));
+    assert_eq!(machine.handle(audio_closed()), over("", StopReason::Stop));
+}
+
+#[test]
 fn noise_only_session_exits_1() {
     let mut machine = listening(listen());
     machine.handle(closed(0));
@@ -812,10 +861,6 @@ fn decode_failure_returns_the_partial_text_and_unloads_the_model() {
         if draining {
             machine.handle(stop(None));
         }
-        // Already decoded, and never closed.
-        assert_eq!(machine.handle(decode_failed(0)), []);
-        assert_eq!(machine.handle(decode_failed(3)), []);
-
         let effects = machine.handle(decode_failed(1));
         assert_eq!(
             effects,
@@ -841,6 +886,80 @@ fn decode_failure_returns_the_partial_text_and_unloads_the_model() {
                     model: MODEL.into(),
                 })
         );
+    }
+}
+
+/// The ways a session can end while the engine is still busy with it.
+fn ended_during_a_decode() -> [Machine; 2] {
+    [cancel(None), decoded(0, "", Some("fine"))].map(|ending| {
+        let mut machine = listening(listen());
+        machine.handle(closed(0));
+        machine.handle(closed(1));
+        machine.handle(ending);
+        assert_eq!(machine.snapshot().session, None);
+        machine
+    })
+}
+
+#[test]
+fn decode_failure_after_the_session_unloads_the_model() {
+    for mut machine in ended_during_a_decode() {
+        assert_eq!(machine.handle(decode_failed(1)), [Effect::UnloadModel]);
+        assert_eq!(model_state(&machine), ModelState::Unloaded);
+        assert_eq!(machine.handle(decode_failed(1)), []);
+        assert_eq!(machine.handle(Input::IdleElapsed { idle: IdleId(0) }), []);
+
+        // The next session gets a fresh model, which an old failure does not
+        // touch, neither while it loads nor later.
+        assert_eq!(
+            machine.handle(Input::Listen(listen())),
+            [
+                Effect::OpenAudio { run: RunId(1) },
+                Effect::LoadModel {
+                    load: LoadId(1),
+                    model: MODEL.into(),
+                },
+            ]
+        );
+        assert_eq!(machine.handle(decode_failed(1)), []);
+        machine.handle(Input::ModelLoaded { load: LoadId(1) });
+        assert_eq!(machine.handle(decode_failed(1)), []);
+        machine.handle(cancel(None));
+        assert_eq!(machine.handle(decode_failed(1)), []);
+        assert_eq!(model_state(&machine), ModelState::Loaded);
+    }
+}
+
+#[test]
+fn decode_failure_of_the_previous_session_ends_the_one_using_the_same_model() {
+    for mut machine in ended_during_a_decode() {
+        machine.handle(Input::Listen(listen_from(OTHER)));
+        let run = RunId(1);
+        machine.handle(Input::SegmentClosed {
+            run,
+            segment: SegmentId(0),
+            close_reason: CloseReason::Silence,
+            gap_ms: 0,
+        });
+        machine.handle(Input::SegmentDecoded {
+            run,
+            segment: SegmentId(0),
+            text: "ciao".into(),
+            keyword: None,
+        });
+        assert_eq!(
+            machine.handle(decode_failed(1)),
+            [
+                end(
+                    OTHER,
+                    "ciao".into(),
+                    error(ErrorKind::Engine, "boom".into())
+                ),
+                Effect::Release { run },
+                Effect::UnloadModel,
+            ]
+        );
+        assert_eq!(model_state(&machine), ModelState::Unloaded);
     }
 }
 
