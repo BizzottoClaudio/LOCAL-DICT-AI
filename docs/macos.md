@@ -39,6 +39,8 @@ Dalla radice del repo, in Terminale:
 
    Il testo esce su stdout. Con `--format jsonl` l'evento `ready` dice da quando il microfono ascolta e quale dispositivo usa: è quello di ingresso predefinito del sistema.
 
+Lingua, vocabolario e GPU si configurano come in [windows.md](windows.md#configurazione), nel `config.toml` del punto 3.
+
 Per scrivere solo `ldict`: `ln -s ~/Applications/LDict.app/Contents/MacOS/ldict` in una directory del `PATH`.
 
 ## Uso
@@ -60,7 +62,7 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 | Exit 3, daemon non in esecuzione | `bundle.sh restart`, poi i log in `~/Library/Logs/ldict/` |
 | Exit 5, accesso non ancora autorizzato | `bundle.sh authorize` |
 | Exit 5, accesso negato | Impostazioni di Sistema, Privacy e sicurezza, Microfono, LDict |
-| Exit 6 | `ldict models list`: il modello predefinito, segnato con `*`, deve essere scaricato. Se è un percorso, controllarlo in `config.toml` |
+| Exit 6 | `ldict models list`: il modello predefinito, segnato con `*`, deve essere scaricato. Se è un percorso, controllarlo in `config.toml`. Il messaggio può anche dire che il modello non supporta la lingua, o che la GPU di `config.toml` non esiste |
 | Exit 8 | Microfono scollegato, riconfigurato o Mac sospeso durante la dettatura. Si riparte con un nuovo `listen` |
 | `listen` non sente nulla | Controllare il dispositivo di ingresso e il livello nelle impostazioni Suono |
 

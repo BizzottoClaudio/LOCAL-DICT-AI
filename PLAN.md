@@ -91,7 +91,7 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
 
 ### Riservatezza e percorsi
 
-- L'audio vive solo in memoria e viene liberato a fine sessione. Nessun file temporaneo, nessuna cronologia. I log non contengono il testo trascritto, salvo livello debug attivato a mano.
+- L'audio vive solo in memoria e viene liberato a fine sessione. Nessun file temporaneo, nessuna cronologia. I log non contengono il testo trascritto, salvo livello debug attivato a mano, né mai i termini del vocabolario.
 - Modelli, `config.toml` e log sotto `~/Library/Application Support/<app>/` e `~/Library/Logs/<app>/` su macOS, `%LOCALAPPDATA%\<app>\` e `%APPDATA%\<app>\` su Windows. La radice si può spostare con `LDICT_HOME`.
 
 ## Contratto della CLI
@@ -116,13 +116,15 @@ ldict doctor
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
 - `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude dopo N secondi di silenzio successivi al parlato.
-- `--vocabulary` passa al modello i termini tecnici da preferire.
+- `--language` vince su `language` in configurazione. Una lingua che il modello non supporta dà exit 6 senza scaricarlo dalla memoria; Parakeet la ignora. Il controllo si può fare solo a modello carico, quindi `ready` può precedere l'errore.
+- `--vocabulary` passa al modello i termini tecnici da preferire; si somma a `vocabulary` in configurazione, con i termini della riga di comando per primi. Al massimo 100 termini in tutto, di 50 caratteri, senza `<`, `>`, `[`, `]`, che nei modelli delimitano i token di controllo: altrimenti exit 2. Un modello che non lo supporta lo ignora e lo dice su stderr; quelli del catalogo lo supportano tutti.
+- `gpu` in configurazione: assente, scelta automatica con ripiego su CPU; `"off"`, CPU; altrimenti il nome della GPU, e se non esiste exit 6 con l'elenco di quelle disponibili.
 - I comandi di interrogazione (`status`, `devices list`, `models list`, `doctor`, avanzamento di `pull`) accettano `--format json`. Quello di `pull` è un oggetto per riga su stdout; in formato testo l'avanzamento va su stderr.
 - `--model` e `model` in configurazione: un valore uguale a un id del catalogo è un id, ogni altro valore è un percorso. Un modello non scaricato dà exit 6 con il comando `pull` da eseguire: nessun comando scarica da sé.
 - `models pull` riprende un download interrotto e verifica un modello già presente. Ctrl+C o la chiusura della connessione lo annullano; un client che non legge l'avanzamento no.
 - `models rm` toglie il modello dalla memoria, se serve, poi dal disco. È occupato se lo usa la sessione in corso o se è in corso un altro comando sullo stesso modello; se è in corso un caricamento, ne aspetta la fine.
 - `models default` accetta solo un modello scaricato, cambia la sola chiave `model` di `config.toml` e vale dalla sessione successiva, senza riavvio.
-- `status` mostra id, PID del client ed età della sessione in corso.
+- `status` mostra id, PID del client ed età della sessione in corso, e il dispositivo su cui è caricato il modello (`model_device`).
 - L'output è sempre UTF-8 senza BOM, qualunque sia la code page della console.
 
 Eventi di `listen --format jsonl`:
@@ -140,11 +142,11 @@ Eventi di `listen --format jsonl`:
 |---|---|---|
 | 0 | Sessione o comando conclusi | Sì (vuoto solo se è stata detta soltanto la keyword) |
 | 1 | Nessun testo: testo finale vuoto e stop non dovuto a keyword | No |
-| 2 | Uso errato, id di modello sconosciuto, `config.toml` non valido | No |
+| 2 | Uso errato, id di modello sconosciuto, vocabolario oltre i limiti, `config.toml` non valido | No |
 | 3 | Daemon irraggiungibile o in chiusura, o protocollo non allineato: non è partito nulla, si può ritentare | No |
 | 4 | Occupato: altra sessione in corso, modello in uso o altro comando sullo stesso modello | No |
 | 5 | Microfono negato, non ancora autorizzato o assente | No |
-| 6 | Modello non disponibile (non scaricato o non caricabile) o download fallito | No |
+| 6 | Modello non disponibile (non scaricato o non caricabile, lingua non supportata, GPU inesistente) o download fallito | No |
 | 7 | Troncato alla durata massima | Sì, parziale |
 | 8 | Guasto audio a sessione aperta | Sì, parziale |
 | 9 | `stop` o `cancel` senza sessione corrispondente | No |
