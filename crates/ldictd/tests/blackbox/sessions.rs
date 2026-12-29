@@ -9,7 +9,7 @@ use std::time::Duration;
 use ldict_proto::{ListenRequest, ModelState, Reply, Request, SessionId};
 use serde_json::json;
 
-use crate::support::{Daemon, Finished, MODEL, Pipes, Process, dictation, eventually, mute};
+use crate::support::{Daemon, Finished, Home, MODEL, Pipes, Process, dictation, eventually, mute};
 
 const CLIENTS: usize = 8;
 const ITERATIONS: usize = 200;
@@ -305,6 +305,7 @@ fn blocked_client_is_cancelled_after_write_timeout_and_audio_keeps_flowing() {
         vocabulary: Vec::new(),
         max_duration_ms: None,
         no_speech_timeout_ms: None,
+        silence_timeout_ms: None,
     });
     let blocked = daemon.home.send(&request);
     // The write of the first segment is stuck, everything else goes on.
@@ -390,24 +391,47 @@ pub use crate::lifecycle::signal as interrupt;
 pub fn interrupt(keys: &str, process: u32) {
     const SCRIPT: &str = r#"
         Add-Type -TypeDefinition '
+            using System;
             using System.Runtime.InteropServices;
             public static class Keys {
                 delegate bool Handler(uint type);
                 static readonly Handler Ignore = type => true;
+                [StructLayout(LayoutKind.Sequential)] struct Key {
+                    public int Type, Down;
+                    public ushort Repeat, Code, Scan, Char;
+                    public uint State;
+                }
                 [DllImport("kernel32")] static extern bool FreeConsole();
                 [DllImport("kernel32")] static extern bool AttachConsole(uint process);
                 [DllImport("kernel32")] static extern bool SetConsoleCtrlHandler(Handler handler, bool add);
                 [DllImport("kernel32")] static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
+                [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(
+                    string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+                [DllImport("kernel32")] static extern bool WriteConsoleInputW(
+                    IntPtr console, Key[] keys, uint count, out uint written);
                 public static bool Press(uint type, uint process) {
                     FreeConsole();
                     return AttachConsole(process) && SetConsoleCtrlHandler(Ignore, true)
                         && GenerateConsoleCtrlEvent(type, 0);
                 }
+                public static bool Type(string text, uint process) {
+                    FreeConsole();
+                    if (!AttachConsole(process)) return false;
+                    var console = CreateFileW("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    var keys = Array.ConvertAll(text.ToCharArray(),
+                        c => new Key { Type = 1, Down = 1, Repeat = 1, Char = c });
+                    uint written;
+                    return WriteConsoleInputW(console, keys, (uint)keys.Length, out written)
+                        && written == keys.Length;
+                }
             }'
-        if (-not [Keys]::Press($env:EVENT, $env:PROCESS)) { exit 2 }"#;
+        $pressed = if ($env:EVENT -eq "Z") { [Keys]::Type("$([char]26)`r", $env:PROCESS) }
+            else { [Keys]::Press($env:EVENT, $env:PROCESS) }
+        if (-not $pressed) { exit 2 }"#;
     let event = match keys {
         "Ctrl+C" => "0",
         "Ctrl+Break" => "1",
+        "Ctrl+Z" => "Z",
         _ => panic!("unknown keys: {keys}"),
     };
     let mut shell = std::process::Command::new("powershell");
@@ -474,6 +498,99 @@ fn no_speech_timeout_and_max_duration_end_the_session() {
     // noise_only_session_exits_1
     daemon.home.run(&["listen", "--timeout", "3"]).assert(1, "");
     daemon.assert_reusable();
+}
+
+#[test]
+fn silence_timeout_ends_the_session_with_its_text() {
+    let mut daemon = Daemon::start(&json!({
+        "sessions": [
+            // The silence before the speech is longer.
+            {"steps": [{"silence": 5000}, {"speech": 1000}, {"silence": 2500}]},
+            {"steps": dictation(1, &[json!({"silence": 5000})])},
+            mute(),
+        ],
+        "decodes": [{"text": "a metà"}, {"text": "altro"}],
+    }));
+    let arguments = ["--no-speech-timeout", "10", "--silence-timeout", "2"];
+    let finished = daemon.home.listen(&arguments).finish();
+    assert_eq!(
+        (finished.code, &*finished.stderr),
+        (Some(0), ""),
+        "{finished:?}"
+    );
+    let end = finished.events().pop().unwrap();
+    assert_eq!(
+        end,
+        json!({"event": "end", "text": "a metà", "stop_reason": "silence"})
+    );
+
+    let text = daemon.home.run(&["listen", "--silence-timeout", "2"]);
+    text.assert(0, "altro\n");
+    daemon.assert_reusable();
+}
+
+/// All of them expire before the only segment has a text.
+#[test]
+fn limits_that_expire_together_are_decided_by_the_text() {
+    let outcomes = [
+        ("", 1, "no_speech"),
+        ("ciao", 0, "silence"),
+        ("ciao, basta", 0, "keyword"),
+    ];
+    let steps = dictation(1, &[json!({"silence": 3000})]);
+    let decode = |(text, _, reason)| json!({"text": text, "after": reason});
+    let mut daemon = Daemon::start(&json!({
+        "sessions": [{"steps": steps}, {"steps": steps}, {"steps": steps}, mute()],
+        "decodes": outcomes.map(decode),
+    }));
+    for (session, (_, code, reason)) in (1..).zip(outcomes) {
+        let listen = daemon.home.listen(&[
+            "--no-speech-timeout=3",
+            "--silence-timeout=2",
+            "--timeout=4",
+            "--stop-keyword=basta",
+        ]);
+        // At the maximum duration the microphone is closed.
+        daemon.wait("closed", session);
+        daemon.open(reason);
+        let finished = listen.finish();
+        assert_eq!(finished.code, Some(code), "{finished:?}");
+        assert_eq!(finished.events().pop().unwrap()["stop_reason"], reason);
+    }
+    daemon.assert_reusable();
+}
+
+#[test]
+fn idle_time_comes_from_the_configuration_and_zero_disables_it() {
+    for seconds in [90, 0] {
+        let home = Home::new();
+        home.configure(&format!("idle_unload_s = {seconds}"));
+        let mut daemon = Daemon::start_in(
+            home,
+            &json!({
+                "sessions": [{"steps": dictation(1, &[])}],
+                "decodes": [{"text": "fine"}, {"text": "fine"}],
+            }),
+        );
+        let keyword = ["listen", "--stop-keyword", "fine"];
+        daemon.home.run(&keyword).assert(0, "");
+        // The timer is armed after the end is sent: the answer comes later still.
+        daemon.home.status();
+        daemon.advance(Duration::from_millis(89_999));
+        assert_eq!(daemon.home.status().model, ModelState::Loaded);
+        if seconds == 0 {
+            daemon.advance(Duration::from_secs(1000 * 60 * 60));
+            assert_eq!(daemon.home.status().model, ModelState::Loaded);
+            assert_eq!(daemon.count("unload"), 0);
+            continue;
+        }
+        daemon.advance(Duration::from_millis(1));
+        let status = daemon.home.run(&["status"]);
+        status.assert(0, "session: none\nmodel: not loaded\n");
+        daemon.wait("unload", 1);
+        daemon.home.run(&keyword).assert(0, "");
+        assert_eq!(daemon.count("load "), 2);
+    }
 }
 
 #[test]

@@ -16,4 +16,5 @@ mod real_models;
 #[cfg(windows)]
 mod service;
 mod sessions;
+mod stdin;
 mod support;

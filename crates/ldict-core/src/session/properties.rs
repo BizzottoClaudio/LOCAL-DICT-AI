@@ -25,6 +25,7 @@ enum Step {
         session_id: u8,
         max_secs: Option<u64>,
         no_speech_secs: Option<u64>,
+        silence_secs: Option<u64>,
     },
     Stop(Option<u8>),
     Cancel(Option<u8>),
@@ -35,7 +36,8 @@ enum Step {
     /// Milliseconds of audio.
     AudioAdvanced(u64),
     SegmentOpened,
-    SegmentClosed(CloseReason),
+    /// With this many milliseconds of silence at its end.
+    SegmentClosed(CloseReason, u64),
     /// Obeys `StopCapture`.
     AudioClosed,
     AudioFailed,
@@ -99,14 +101,15 @@ fn stray() -> impl Strategy<Value = Input> {
             captured_samples
         }),
         run().prop_map(|run| Input::SegmentOpened { run }),
-        (run(), segment(), close_reason()).prop_map(|(run, segment, close_reason)| {
-            Input::SegmentClosed {
+        (run(), segment(), close_reason(), any::<u64>()).prop_map(
+            |(run, segment, close_reason, speech_end)| Input::SegmentClosed {
                 run,
                 segment,
                 close_reason,
                 gap_ms: 0,
+                speech_end,
             }
-        }),
+        ),
         run().prop_map(|run| Input::AudioClosed { run }),
         run().prop_map(|run| Input::AudioFailed {
             run,
@@ -137,15 +140,17 @@ fn step() -> impl Strategy<Value = Step> {
     let listen = (
         0..2_u8,
         0..3_u8,
-        prop::option::of(2..9_u64),
+        prop::option::weighted(0.7, 2..9_u64),
         prop::option::of(1..7_u64),
+        prop::option::weighted(0.7, 1..4_u64),
     )
         .prop_map(
-            |(model, session_id, max_secs, no_speech_secs)| Step::Listen {
+            |(model, session_id, max_secs, no_speech_secs, silence_secs)| Step::Listen {
                 model,
                 session_id,
                 max_secs,
                 no_speech_secs,
+                silence_secs,
             },
         );
     let session_id = || prop::option::of(0..3_u8);
@@ -159,7 +164,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::AudioOpenFailed),
         16 => (0..5000_u64).prop_map(Step::AudioAdvanced),
         12 => Just(Step::SegmentOpened),
-        12 => close_reason().prop_map(Step::SegmentClosed),
+        12 => (close_reason(), 0..2000_u64)
+            .prop_map(|(close_reason, silence)| Step::SegmentClosed(close_reason, silence)),
         6 => Just(Step::AudioClosed),
         2 => Just(Step::AudioFailed),
         12 => (text(), keyword).prop_map(|(text, keyword)| Step::Decoded(text, keyword)),
@@ -211,6 +217,7 @@ struct OpenRun {
     session_id: SessionId,
     max_duration: Duration,
     no_speech_timeout: Option<Duration>,
+    silence_timeout: Option<Duration>,
     /// Nobody asked to stop the capture, nor did it stop by itself.
     capture_open: bool,
     /// The capture reported its end.
@@ -218,6 +225,10 @@ struct OpenRun {
     captured_samples: u64,
     speaking: bool,
     last_closed: Option<u64>,
+    /// Where the speech of each closed segment ends.
+    speech_ends: HashMap<SegmentId, u64>,
+    /// The same, for the last one that had a text.
+    speech_end: Option<u64>,
     /// Closed, `Decode` not received.
     to_request: VecDeque<SegmentId>,
     /// `Decode` received, not answered.
@@ -234,18 +245,33 @@ impl OpenRun {
         u128::from(self.captured_samples) * 1000 >= duration.as_millis() * 16_000
     }
 
+    /// Whether the audio since the last speech, or since the start, has been
+    /// silent for too long, and was before the maximum duration.
+    fn is_quiet(&self) -> bool {
+        let timeout = match self.speech_end {
+            None => self.no_speech_timeout,
+            Some(_) => self.silence_timeout,
+        };
+        timeout.is_some_and(|timeout| {
+            let since = u128::from(self.speech_end.unwrap_or(0)) * 1000;
+            let expiry = since + timeout.as_millis() * 16_000;
+            expiry <= u128::from(self.captured_samples) * 1000
+                && expiry <= self.max_duration.as_millis() * 16_000
+        })
+    }
+
     /// Checks that the reason of the end is true.
     fn check_end(&self, end: &End) {
-        let no_speech = self
-            .no_speech_timeout
-            .is_some_and(|after| after <= self.max_duration && self.reached(after));
         match &end.reason {
             StopReason::NoSpeech => {
-                assert!(no_speech && !self.is_busy() && end.text.is_empty());
+                assert!(self.is_quiet() && !self.is_busy() && end.text.is_empty());
+            }
+            StopReason::Silence => {
+                assert!(self.is_quiet() && !self.is_busy() && !end.text.is_empty());
             }
             StopReason::Timeout => {
                 assert!(self.reached(self.max_duration));
-                assert!(!no_speech || !end.text.is_empty(), "no speech came first");
+                assert!(!self.is_quiet(), "another timeout came first");
                 self.check_nothing_left();
             }
             StopReason::Stop
@@ -350,6 +376,7 @@ impl World {
                 session_id,
                 max_secs,
                 no_speech_secs,
+                silence_secs,
             } => {
                 return vec![Input::Listen(Listen {
                     client: self.new_client(),
@@ -359,6 +386,7 @@ impl World {
                     model: model_file(model),
                     max_duration: max_secs.map(Duration::from_secs),
                     no_speech_timeout: no_speech_secs.map(Duration::from_secs),
+                    silence_timeout: silence_secs.map(Duration::from_secs),
                 })];
             }
             Step::Stop(id) => {
@@ -428,13 +456,14 @@ impl World {
             return Vec::new();
         };
         let run = open.id;
-        let closing = |close_reason| Input::SegmentClosed {
+        let closing = |close_reason, silence_ms: u64| Input::SegmentClosed {
             run,
             segment: SegmentId(open.last_closed.map_or(0, |last| last + 1)),
             close_reason,
             gap_ms: 0,
+            speech_end: open.captured_samples.saturating_sub(silence_ms * 16),
         };
-        let last_segment = open.speaking.then(|| closing(CloseReason::Forced));
+        let last_segment = open.speaking.then(|| closing(CloseReason::Forced, 0));
         match step {
             Step::ClientGone => vec![Input::ClientGone {
                 client: open.client,
@@ -457,7 +486,9 @@ impl World {
             Step::SegmentOpened if open.capture_open && !open.speaking => {
                 vec![Input::SegmentOpened { run }]
             }
-            Step::SegmentClosed(close_reason) if open.speaking => vec![closing(close_reason)],
+            Step::SegmentClosed(close_reason, silence_ms) if open.speaking => {
+                vec![closing(close_reason, silence_ms)]
+            }
             Step::AudioClosed if !open.capture_open => last_segment
                 .into_iter()
                 .chain([Input::AudioClosed { run }])
@@ -644,13 +675,21 @@ impl World {
                 open.speaking = false;
             }
             Input::SegmentOpened { .. } => open.speaking = !open.audio_over,
-            Input::SegmentClosed { segment, .. } => {
+            Input::SegmentClosed {
+                segment,
+                speech_end,
+                ..
+            } => {
                 open.speaking = false;
+                open.speech_ends.insert(*segment, *speech_end);
                 open.last_closed = Some(segment.0);
                 open.to_request.push_back(*segment);
             }
-            Input::SegmentDecoded { segment, .. } => {
+            Input::SegmentDecoded { segment, text, .. } => {
                 open.decoding.retain(|decoding| decoding != segment);
+                if !text.is_empty() {
+                    open.speech_end = Some(open.speech_ends[segment]);
+                }
             }
             _ => {}
         }
@@ -705,13 +744,21 @@ impl World {
                         };
                         self.visit(format!("end: {kind}"));
                         let timed_out = |open: &OpenRun| open.reached(open.max_duration);
-                        if end.reason == StopReason::NoSpeech
-                            && self
-                                .run
-                                .as_ref()
-                                .is_some_and(|open| open.audio_over && timed_out(open))
+                        if self
+                            .run
+                            .as_ref()
+                            .is_some_and(|open| open.audio_over && timed_out(open))
                         {
-                            self.visit("race: no speech known only after the maximum duration");
+                            match end.reason {
+                                StopReason::NoSpeech => self
+                                    .visit("race: no speech known only after the maximum duration"),
+                                StopReason::Silence => {
+                                    self.visit(
+                                        "race: silence known only after the maximum duration",
+                                    );
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -731,11 +778,14 @@ impl World {
                         .max_duration
                         .unwrap_or(SessionConfig::default().default_max_duration),
                     no_speech_timeout: listen.no_speech_timeout,
+                    silence_timeout: listen.silence_timeout,
                     capture_open: true,
                     audio_over: false,
                     captured_samples: 0,
                     speaking: false,
                     last_closed: None,
+                    speech_ends: HashMap::new(),
+                    speech_end: None,
                     to_request: VecDeque::new(),
                     decoding: VecDeque::new(),
                 });
@@ -849,14 +899,7 @@ impl World {
                 );
                 if !self.is_draining() {
                     assert!(!open.reached(open.max_duration), "timeout missed");
-                    assert!(
-                        open.is_busy()
-                            || !self.received[&open.client].segments.is_empty()
-                            || !open
-                                .no_speech_timeout
-                                .is_some_and(|after| open.reached(after)),
-                        "no speech missed"
-                    );
+                    assert!(open.is_busy() || !open.is_quiet(), "silence missed");
                 }
             }
             None => assert_eq!(
@@ -905,6 +948,7 @@ impl World {
             session_id: 0,
             max_secs: None,
             no_speech_secs: None,
+            silence_secs: None,
         });
         assert_eq!(self.run.is_some(), !shut_down);
     }
@@ -1062,6 +1106,7 @@ fn generator_reaches_every_state() {
         "end: Keyword",
         "end: Stop",
         "end: NoSpeech",
+        "end: Silence",
         "end: Timeout",
         "end: Busy",
         "end: Cancelled",
@@ -1084,6 +1129,7 @@ fn generator_reaches_every_state() {
         "race: decode fails after its session",
         "race: decode fails during the next session",
         "race: no speech known only after the maximum duration",
+        "race: silence known only after the maximum duration",
         "race: load ends after its session",
         "race: load fails after its session",
         "race: timer expires during a session",

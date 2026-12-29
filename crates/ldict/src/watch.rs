@@ -1,7 +1,8 @@
-//! What cancels a `listen` or a `models pull` from the outside: Ctrl+C, and a stdout that nobody
-//! will read any more.
+//! What cancels a `listen` or a `models pull` from the outside: Ctrl+C, a stdout
+//! that nobody will read any more and, if asked for, the end of stdin.
 
 use std::error::Error;
+use std::io;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,6 +38,18 @@ impl Cancellation {
             }
         })?;
         Ok(cancellation)
+    }
+
+    /// Also cancels at the end of stdin, whose contents are discarded.
+    pub fn watch_stdin(self: &Arc<Self>) -> io::Result<()> {
+        let same = self.clone();
+        // Nobody waits for this thread: the process ends even if it is blocked.
+        thread::Builder::new().spawn(move || {
+            // After an error nothing would tell that the caller is gone.
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            same.exit();
+        })?;
+        Ok(())
     }
 
     pub fn is_cancelled(&self) -> bool {

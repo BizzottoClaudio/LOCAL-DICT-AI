@@ -75,6 +75,9 @@ pub struct Segment {
     /// last speech frame of the previous segment, or from sample 0. Zero
     /// after a forced cut inside speech.
     pub gap_ms: u64,
+    /// Sample at which its speech ends: the end of its last speech frame, or
+    /// the cut if there is already speech after it.
+    pub speech_end: u64,
 }
 
 /// Incremental segmenter for one session.
@@ -271,6 +274,7 @@ impl Segmenter {
             samples: open.start * self.frame_samples..end * self.frame_samples,
             close_reason,
             gap_ms: open.gap * self.frame_samples * 1000 / u64::from(SAMPLE_RATE_HZ),
+            speech_end: self.speech_end.min(end) * self.frame_samples,
         }
     }
 
@@ -354,6 +358,7 @@ mod tests {
                      samples,
                      close_reason,
                      gap_ms,
+                     ..
                  }| {
                     let frame = u64::from(FRAME);
                     (
@@ -505,20 +510,24 @@ mod tests {
     #[test]
     fn opened_and_closed_alternate() {
         let mut segmenter = Segmenter::new(config()).unwrap();
-        let closed = |range: Range<u64>, close_reason| {
+        let closed = |range: Range<u64>, close_reason, speech_end| {
             SegmenterEvent::Closed(Segment {
                 samples: range.start * u64::from(FRAME)..range.end * u64::from(FRAME),
                 close_reason,
                 gap_ms: 0,
+                speech_end: speech_end * u64::from(FRAME),
             })
         };
         assert_eq!(segmenter.push(&frames("9")), [SegmenterEvent::Opened]);
         assert_eq!(segmenter.push(&frames("9999999999")), []);
         assert_eq!(
             segmenter.push(&frames("9")),
-            [closed(0..11, Forced), SegmenterEvent::Opened],
+            [closed(0..11, Forced, 11), SegmenterEvent::Opened],
         );
-        assert_eq!(segmenter.push(&frames("0000")), [closed(11..16, Silence)]);
+        assert_eq!(
+            segmenter.push(&frames("0000")),
+            [closed(11..16, Silence, 12)]
+        );
         assert_eq!(segmenter.finish(), None);
     }
 
@@ -553,6 +562,7 @@ mod tests {
             samples: 10 * 512..40 * 512,
             close_reason: Silence,
             gap_ms: 640,
+            speech_end: 21 * 512,
         });
         assert_eq!(segmenter.push(&[0.0]), [closed]);
 
@@ -698,6 +708,11 @@ mod tests {
 
                 let speech_end = speech[..first].iter().rposition(|s| *s).map_or(0, |f| f + 1);
                 prop_assert_eq!(segment.gap_ms, (first - speech_end) as u64 * 100);
+
+                let goes_on = segment.close_reason == Forced
+                    && speech[end..script_end.min(start + cap)].contains(&true);
+                let speech_end = if goes_on { end } else { last + 1 };
+                prop_assert_eq!(segment.speech_end, speech_end as u64 * frame);
 
                 let longest_pause = speech[first..end]
                     .split(|s| *s)

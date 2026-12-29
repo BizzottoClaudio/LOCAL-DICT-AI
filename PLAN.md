@@ -33,7 +33,7 @@ Conseguenza dell'ultimo vincolo: contano il tempo fra `listen` e l'inizio della 
 
 ## Risposte alle questioni aperte dei requisiti
 
-- **Durata dell'idle:** configurabile, default 1 ora.
+- **Durata dell'idle:** configurabile con `idle_unload_s`, default 1 ora, 0 lo disattiva.
 - **Keyword nel testo:** rimossa di default insieme alla punteggiatura residua; `--keep-keyword` la conserva.
 - **Streaming o solo finale:** testo finale su stdout di default; con `--format jsonl` un evento per ogni segmento chiuso. Niente parziali dentro il segmento: non sono richiesti.
 - **Lingue:** italiano con termini inglesi come caso di test principale. Lingua di default `it` in configurazione per Whisper e Qwen3-ASR; Parakeet v3 la rileva da solo e ignora l'indicazione.
@@ -64,6 +64,12 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
 - Un guasto a sessione aperta (device perso, stallo, sospensione, errore del motore) chiude la sessione. Non si tenta il recupero su un altro device.
 - I timeout di sessione si contano in campioni audio, non con l'orologio di sistema: si comportano allo stesso modo sui due sistemi e nei test.
 - Tetto di durata di default 5 minuti, configurabile, attivo da M1.
+- È parlato solo un segmento con testo; il resto è rumore. Finché non ce n'è uno conta `--no-speech-timeout`, dall'inizio della cattura; da lì in poi conta `--silence-timeout`, dalla fine dell'ultimo parlato, e il rumore non lo fa ripartire. I due non sono mai attivi insieme.
+- Più cause insieme:
+  - un limite che scade con un segmento aperto o ancora da trascrivere aspetta quel testo: può essere la keyword, che vince su tutto, o altro parlato, da cui il silenzio riparte;
+  - fra tetto di durata e uno degli altri due conta quello che scade prima; a parità, l'altro;
+  - `stop` e un guasto dell'audio che arrivano durante l'attesa sono la causa riportata; `cancel` e la fine dello stdin scartano il testo in ogni momento.
+- Il modello inutilizzato si scarica dopo `idle_unload_s`, contati dalla fine dell'ultima sessione, o del caricamento se finisce dopo, con l'orologio che comprende le sospensioni. Al risveglio lo scaricamento può tardare fino a 10 secondi.
 - Se il chiamante non legge l'output, il daemon annulla la sessione dopo un timeout di scrittura invece di bloccare la cattura.
 
 ### Segmenti
@@ -111,7 +117,7 @@ ldict listen [--stop-keyword <testo>]...   ripetibile
              [--vocabulary <termine>]...   ripetibile
              [--timeout <s>] [--no-speech-timeout <s>] [--silence-timeout <s>]
              [--format text|jsonl] [--keep-keyword] [--device <id|nome>]
-             [--no-start]
+             [--cancel-on-stdin-eof] [--no-start]
 ldict stop   [--session <id>]
 ldict cancel [--session <id>]
 ldict status
@@ -125,7 +131,8 @@ ldict doctor
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
 - `service` funziona solo su Windows; altrove esce con 2 e su macOS rimanda a `scripts/macos/bundle.sh`. Ogni comando si può ripetere: `start` a daemon attivo e `stop` a daemon fermo danno exit 0. `install` registra il percorso di `ldictd.exe` accanto a `ldict.exe` e lo avvia se non è già attivo; `uninstall` lascia configurazione, modelli e log. Un arresto o una scrittura nel registro non riusciti danno 70.
-- `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude dopo N secondi di silenzio successivi al parlato.
+- `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude, con il testo, dopo N secondi di silenzio successivi al parlato, e mai prima della pausa che chiude un segmento.
+- `--cancel-on-stdin-eof` annulla la sessione (exit 130) alla fine dello stdin, quindi anche se il chiamante cade: il chiamante tiene aperta la pipe finché gli serve il testo. I dati ricevuti si scartano. Uno stdin già chiuso, vuoto o assente annulla subito. Senza l'opzione lo stdin non si legge.
 - `--language` vince su `language` in configurazione. Una lingua che il modello non supporta dà exit 6 senza scaricarlo dalla memoria; Parakeet la ignora. Il controllo si può fare solo a modello carico, quindi `ready` può precedere l'errore.
 - `--vocabulary` passa al modello i termini tecnici da preferire; si somma a `vocabulary` in configurazione, con i termini della riga di comando per primi. Al massimo 100 termini in tutto, di 50 caratteri, senza `<`, `>`, `[`, `]`, che nei modelli delimitano i token di controllo: altrimenti exit 2. Un modello che non lo supporta lo ignora e lo dice su stderr; quelli del catalogo lo supportano tutti.
 - `gpu` in configurazione: assente, scelta automatica con ripiego su CPU; `"off"`, CPU; altrimenti il nome della GPU, e se non esiste exit 6 con l'elenco di quelle disponibili.
@@ -221,7 +228,7 @@ Catalogo, `models list|pull|rm|default`, ciclo di vita dei file, i quattro model
 
 ### M4: rifiniture
 
-Idle unload, `--silence-timeout`, `--cancel-on-stdin-eof` (annulla la sessione quando l'applicazione chiamante chiude lo stdin, cioè anche se va in crash).
+Idle unload, `--silence-timeout`, `--cancel-on-stdin-eof`.
 
 ### M5: consegna sulle proprie macchine
 

@@ -31,7 +31,7 @@ pub use models::{ModelFile, ModelInfo, PullProgress};
 /// Version of the private protocol. Bump it on every incompatible change to
 /// [`message`], [`event`], [`models`] or [`devices`]; peers with different
 /// versions refuse to talk.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Sample rate of all audio in the workspace. Audio is always mono `f32`, so
 /// one sample is one unit of session time.

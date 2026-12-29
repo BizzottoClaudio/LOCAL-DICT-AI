@@ -654,6 +654,7 @@ impl Control {
             model,
             max_duration: request.max_duration_ms.map(duration),
             no_speech_timeout: request.no_speech_timeout_ms.map(duration),
+            silence_timeout: request.silence_timeout_ms.map(duration),
         };
         let data = RunData::new(client, matcher, options, microphone);
         Ok((listen, data))
