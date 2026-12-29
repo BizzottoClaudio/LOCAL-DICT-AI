@@ -33,3 +33,4 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; mancano le prove dell'utente |
 | 11 catalogo e download | PC-HOME | 03 | integrata |
 | 12 comandi dei modelli | PC-HOME | 09, 11 | integrata |
+| 13 GPU, lingua e vocabolario | PC-HOME | 12 | in corso |
