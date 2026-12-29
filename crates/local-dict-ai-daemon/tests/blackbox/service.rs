@@ -598,7 +598,7 @@ fn doctor_tells_what_starts_at_login_and_changes_nothing() {
     }
 }
 
-/// The programs of `installation`, by name.
+/// The programs of `installation`, by name: the daemon comes before the client.
 fn programs(installation: &Installation) -> Vec<(String, Vec<u8>)> {
     let entries = installation.directory.path().read_dir().unwrap();
     let mut programs: Vec<_> = entries
@@ -640,7 +640,7 @@ fn update_replaces_the_programs_and_restarts_the_daemon() {
         let old = installation.daemon();
         // What follows a program does not change what it does.
         let new = |(_, program): &(String, Vec<u8>)| [&program[..], &[round]].concat();
-        let (client, daemon) = (new(&before[0]), new(&before[1]));
+        let (client, daemon) = (new(&before[1]), new(&before[0]));
         let release = release(&client, &daemon);
         let mut update = installation.cli(&["update", "--format", "json"]);
         let update = Process::spawn(release.offer(&mut update)).finish();
@@ -663,9 +663,9 @@ fn update_replaces_the_programs_and_restarts_the_daemon() {
         // Besides the client that was running, the only one left.
         let after = programs(&installation);
         assert_eq!(after.len(), 3, "{:?}", after.iter().map(|p| &p.0));
-        assert_eq!(after[0], ("local-dict-ai.exe".into(), client));
-        assert!(after[1].0.ends_with(".replaced"), "{}", after[1].0);
-        assert_eq!(after[2], ("local-dict-ai-daemon.exe".into(), daemon));
+        assert_eq!(after[0], ("local-dict-ai-daemon.exe".into(), daemon));
+        assert_eq!(after[1], ("local-dict-ai.exe".into(), client));
+        assert!(after[2].0.ends_with(".replaced"), "{}", after[2].0);
     }
     assert_eq!(installation.registered(), None);
 }
@@ -675,7 +675,7 @@ fn update_replaces_the_programs_and_restarts_the_daemon() {
 fn update_that_does_not_start_goes_back() {
     let installation = Installation::new();
     let before = programs(&installation);
-    let (client, daemon) = (&before[0].1, &before[1].1);
+    let (client, daemon) = (&before[1].1, &before[0].1);
     // The first does not run at all, the second ends at once.
     for (release, code, reason) in [
         (release(b"not a program", daemon), 6, "not usable"),
