@@ -20,7 +20,7 @@ Accompagna `PLAN.md`. Nasce dalla revisione avversaria del piano: ogni problema 
 | Trait `Vad`: probabilità a copione oppure Silero reale | Segmentazione deterministica |
 | `Engine` a copione: testo per segmento, ritardo, errore, blocco fino all'annullamento | Guasti e corse del motore |
 | Trasporto in memoria oltre a socket e pipe reali | Protocollo senza sistema operativo |
-| `LDICT_HOME` e URL base del downloader sostituibile | Isolamento dei test e server di download locale |
+| `LOCAL_DICT_AI_HOME` e URL base del downloader sostituibile | Isolamento dei test e server di download locale |
 | `ServiceManager` e `PermissionProbe` dietro trait | Logica di servizio e permessi senza launchd né registro |
 | Daemon avviabile in primo piano con socket, motore e sorgente scelti da riga di comando | Test a scatola nera sui binari veri |
 
@@ -121,7 +121,7 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 - `stale_socket_file_is_recovered`; `two_daemons_race_exactly_one_survives`.
 - `socket_dir_is_0700_and_socket_0600`; `existing_0755_dir_is_tightened_at_startup` (macOS).
 - `pipe_created_with_reject_remote_and_first_instance`; `concurrent_clients_never_see_pipe_busy` (Windows).
-- Avvio automatico: `autostart_from_cli_in_job`, in un job che si può lasciare e in uno che non lo permette (Windows); `stdout_pipe_reaches_eof_after_autostart`; `n_simultaneous_autostarts_one_daemon`; `daemon_that_ends_at_once_exits_3_with_the_reason`; `only_some_commands_start_the_daemon`. Solo macOS: `without_installation_nothing_starts`; `installed_daemon_is_not_used_with_ldict_home`; `autostart_during_a_shutdown_starts_another_daemon`; `missing_program_is_an_error_until_installed_again`.
+- Avvio automatico: `autostart_from_cli_in_job`, in un job che si può lasciare e in uno che non lo permette (Windows); `stdout_pipe_reaches_eof_after_autostart`; `n_simultaneous_autostarts_one_daemon`; `daemon_that_ends_at_once_exits_3_with_the_reason`; `only_some_commands_start_the_daemon`. Solo macOS: `without_installation_nothing_starts`; `installed_daemon_is_not_used_with_the_home_variable`; `autostart_during_a_shutdown_starts_another_daemon`; `missing_program_is_an_error_until_installed_again`.
 - Servizio: `start_stop_and_restart`; `stop_ends_the_session_with_its_text`; `hung_daemon_is_terminated`; `hung_daemon_is_terminated_even_if_nobody_can_connect` e `stop_does_not_touch_a_process_that_is_not_the_daemon` (Windows); `install_can_be_repeated_and_uninstall_leaves_the_data`, da una cartella con spazi; `plist_has_not_changed` (macOS). Usano il registro e launchd veri, con nomi propri: sono `#[ignore]` e girano in CI.
 - `listen_without_vad_model_reports_which_model`.
 - Scelta del microfono: `default_device_is_system_default_at_session_start`; `devices_list_marks_system_default`; `explicit_device_by_id_or_name_is_used`; `explicit_missing_device_exits_5`; `configured_missing_device_falls_back_to_system_default`, che collega poi il dispositivo senza riavvio; `ambiguous_name_exits_5_with_the_ids`; `configured_device_that_does_not_open_is_an_error`; `explicit_device_that_disappears_before_the_opening_exits_5`; `configured_device_that_disappears_before_the_opening_falls_back`. Tutti controllano il dispositivo riportato da `ready`.
@@ -149,7 +149,7 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 
 ## Livello 3: modello reale, solo sulle macchine dell'utente
 
-Attivato da `LDICT_REAL_MODELS=<dir>`, e con una registrazione propria da `LDICT_REAL_WAV=<file.wav>`, obbligatoria dove manca la voce italiana di macOS; lanciato a mano con uno script che salva un report per milestone, su Mac e su PC-HOME (CPU e GPU).
+Attivato da `LOCAL_DICT_AI_REAL_MODELS=<dir>`, e con una registrazione propria da `LOCAL_DICT_AI_REAL_WAV=<file.wav>`, obbligatoria dove manca la voce italiana di macOS; lanciato a mano con uno script che salva un report per milestone, su Mac e su PC-HOME (CPU e GPU).
 
 ### Corpus
 
@@ -189,8 +189,8 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 5. Scollegare il device e sospendere la macchina a sessione aperta.
 6. Windows: interruttore privacy del microfono disattivato; Smart App Control con binari non firmati; GPU scelta mostrata da `doctor`.
 7. Aggiornamento dei binari con il daemon in esecuzione.
-8. Windows, `scripts/windows/build.ps1` con `LDICT_HOME` e `-Destination` temporanei, senza toccare il registro: `install` due volte, con il daemon di un'altra cartella in esecuzione; `update` con un `ldictd.exe` che non parte e con un `config.toml` sbagliato, poi `rollback`; `update` e `uninstall` con una dettatura in corso; alla fine restano solo i dati.
-9. `ldict update` da una release vera, sui due sistemi; su macOS il permesso del microfono deve restare.
+8. Windows, `scripts/windows/build.ps1` con `LOCAL_DICT_AI_HOME` e `-Destination` temporanei, senza toccare il registro: `install` due volte, con il daemon di un'altra cartella in esecuzione; `update` con un `local-dict-ai-daemon.exe` che non parte e con un `config.toml` sbagliato, poi `rollback`; `update` e `uninstall` con una dettatura in corso; alla fine restano solo i dati.
+9. `local-dict-ai update` da una release vera, sui due sistemi; su macOS il permesso del microfono deve restare.
 10. Esempi di `docs/integrazione.md` eseguiti contro il daemon a copione.
 
 ## Dove gira cosa

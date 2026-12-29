@@ -1,6 +1,6 @@
 # 20: rinomina in `local-dict-ai`
 
-Piano, da confermare: nessuna sostituzione è ancora fatta. Su tutti e due i sistemi, Mac e PC-HOME. Dipende da 19. Competenza: tutto il repo tranne `spikes/`, `docs/spikes/` e le spec 01-19, che sono storia e restano come sono.
+Rinomina fatta nel branch `spec/20-rinomina`; restano il passaggio delle installazioni e le prove dell'utente. Su tutti e due i sistemi, Mac e PC-HOME. Dipende da 19. Competenza: tutto il repo tranne `spikes/`, `docs/spikes/` e le spec 01-19, che sono storia e restano come sono.
 
 Rivisto da un agente avversario il 29/12/2026.
 
@@ -8,7 +8,6 @@ Rivisto da un agente avversario il 29/12/2026.
 
 - L'utente ha accettato con un "ok" generico l'ambito proposto: si rinomina **tutto ciò che si vede** (comandi, cartelle, bundle, etichette, registro, pipe, socket, variabili d'ambiente, script, documenti, messaggi). Restano invariati i nomi interni dei crate libreria: `ldict-core`, `ldict-engine`, `ldict-ipc`, `ldict-models`, `ldict-proto`, e quindi i loro moduli e i `use ldict_…`.
 - **Nessuna compatibilità con i nomi vecchi.** L'unica installazione esistente è quella dell'utente, sulle sue due macchine. Il codice e gli script conoscono solo i nomi nuovi: niente migrazione automatica, niente variabili vecchie riconosciute, niente avvisi su installazioni vecchie. Il passaggio delle due installazioni è una procedura a mano, una volta sola (vedi sotto).
-- I nomi qui sotto sono una proposta; quelli da confermare sono in fondo.
 - Il protocollo privato e gli exit code non cambiano. Cambia l'indirizzo del daemon, quindi una CLI nuova non vede un daemon vecchio: per questo la vecchia installazione si toglie prima di installare la nuova.
 
 ## Nomi
@@ -17,7 +16,7 @@ Rivisto da un agente avversario il 29/12/2026.
 |---|---|---|
 | CLI | `ldict`, `ldict.exe` | `local-dict-ai`, `local-dict-ai.exe` |
 | Daemon | `ldictd`, `ldictd.exe` | `local-dict-ai-daemon`, `local-dict-ai-daemon.exe` |
-| Pacchetti cargo degli eseguibili | `crates/ldict`, `crates/ldictd` | `crates/local-dict-ai`, `crates/local-dict-ai-daemon` (vedi scelta 2) |
+| Pacchetti cargo degli eseguibili | `crates/ldict`, `crates/ldictd` | `crates/local-dict-ai`, `crates/local-dict-ai-daemon` |
 | Nome mostrato (richiesta del microfono, Impostazioni, messaggi) | LDict | Local Dict AI |
 | Cartella dati (`paths::APP`) | `ldict` | `local-dict-ai` |
 | Log del daemon | `ldictd.log` | `daemon.log` |
@@ -68,7 +67,7 @@ Conti in byte UTF-8, ricontrollati dal revisore.
 Ogni passo è un commit, con le verifiche di `specs/README.md` verdi.
 
 1. **Nomi in un posto solo.** Costanti in `ldict-proto`, da cui dipendono tutti quelli che scrivono messaggi con il nome (`ldict-engine` compreso): nome della CLI, del daemon, nome mostrato. Etichetta e valore Run come costante unica nei moduli del servizio. I messaggi e i rimedi (`run \`ldict models pull …\``, "allow LDict") prendono il nome da lì. Nessun cambio di comportamento.
-2. **Rinomina** del codice, dei test e dei dati attesi (`installed.plist`; l'hash della pipe in `windows/tests.rs` cambia solo nel prefisso), degli script (`bundle.sh`, `build.ps1`) e di `ci.yml`.
+2. **Rinomina** del codice, dei test e dei dati attesi (`installed.plist`; l'hash della pipe in `windows/tests.rs` cambia perché cambia la cartella dei dati, non l'algoritmo), degli script (`bundle.sh`, `build.ps1`) e di `ci.yml`.
    - Se si rinominano i pacchetti cambiano anche `-p`, `--features ldictd/…` e `CARGO_BIN_EXE_…`. `service.rs` cerca `] process <id>: ` nel log, quindi non dipende dal target dei log.
    - In PowerShell una proprietà con il trattino va fra virgolette: `$run.'local-dict-ai'`, altrimenti è un errore di sintassi (`build.ps1`, `docs/windows.md`).
 3. **Guardia dei test launchd.** `GUARDIAN` toglie solo i lavori `gui/[0-9]*/local.ldict.test.?*`. Il prefisso diventa una `macro_rules!` che restituisce il letterale (`concat!` non accetta costanti), usata sia per l'etichetta sia nel `case` della guardia, così non possono divergere. Un test verifica che la guardia rifiuti `local.local-dict-ai.daemon`. Questi test restano `#[ignore]` e girano solo in CI.
@@ -91,7 +90,7 @@ Se `bundle.sh purge` vecchio non fosse disponibile, il minimo a mano è `launchc
 
 ### PC-HOME
 
-1. `scripts\windows\build.ps1 uninstall`. Ferma il daemon, toglie il valore Run se era di quella copia, toglie i programmi e lascia dati e configurazione.
+1. Il daemon in uso è quello compilato nel repo, non quello di `%LOCALAPPDATA%\Programs\ldict`. Dalla radice del repo: `target\release\ldict.exe service uninstall`. Ferma il daemon e toglie il valore Run; dati e configurazione restano. `build.ps1 uninstall` vale solo per una copia installata con lo script, che qui non c'è.
 2. `Rename-Item "$env:LOCALAPPDATA\ldict" local-dict-ai` e `Rename-Item "$env:APPDATA\ldict" local-dict-ai`.
 3. `git pull`, poi `scripts\windows\build.ps1 install` e, per l'avvio al login, `local-dict-ai.exe service install`. Defender potrebbe bloccare il programma con il nome nuovo (`os error 225`): `docs/windows.md` dice come consentirlo.
 4. Aggiornare il percorso nelle applicazioni chiamanti: `%LOCALAPPDATA%\Programs\local-dict-ai\local-dict-ai.exe`.
@@ -111,8 +110,12 @@ Su tutte e due: `config.toml` resta valido, a meno che `model` contenga un perco
 
 Verifiche di `specs/README.md` verdi e CI verde sui due sistemi. `git grep -n -E 'ldict|LDict|LDICT'` (con le maiuscole, così `LocalDictAI` non conta) trova solo i nomi dei crate libreria, `spikes/`, `docs/spikes/` e le spec 01-19. Passaggio e prove dell'utente fatti sulle due macchine.
 
-## Scelte che spettano all'utente
+## Scelte fatte
 
-1. **Nomi esatti**: comandi `local-dict-ai` e `local-dict-ai-daemon`; `LocalDictAI.app` (o `Local Dict AI.app`); nome mostrato "Local Dict AI"; etichetta `local.local-dict-ai.daemon`.
-2. **Pacchetti cargo dei due eseguibili.** Consigliato: rinominarli come i programmi (`-p local-dict-ai-daemon`, `--features local-dict-ai-daemon/metal`). In alternativa restano `ldict`/`ldictd` con `[[bin]] name = …`: meno modifiche, ma nei comandi di sviluppo restano i nomi vecchi.
-3. **Branch aperti.** `t3/aggiornamento-tramite-release-github` (`ldict update`, con `ldict-release.json`, gli zip e `LDICT_UPDATE_URL`) e `t3/scelta-e-cambio-del-modello` toccano gli stessi file. Consigliato: integrarli prima e rinominare dopo, così la rinomina copre anche i loro nomi e i conflitti si risolvono una volta sola.
+L'utente ha chiesto di implementare il piano così com'era, quindi valgono le scelte consigliate.
+
+1. **Nomi**: quelli delle tabelle. Se sul Mac comparisse il nome del file, `LocalDictAI`, si può passare a `Local Dict AI.app`.
+2. **Pacchetti cargo dei due eseguibili**: rinominati come i programmi.
+3. **Lavori aperti**: prima della rinomina sono entrati nel branch `t3/aggiornamento-tramite-release-github`, con un merge, e le modifiche di `t3/scelta-e-cambio-del-modello`, che non erano committate, con un commit. I nomi di `update` (`local-dict-ai-release.json`, gli zip, `LOCAL_DICT_AI_UPDATE_URL`) sono quindi già quelli nuovi. Non esiste ancora nessuna release con i nomi vecchi.
+
+In `docs/windows.md` non c'è più la sezione sul passaggio da `target\release` alla cartella stabile: serviva solo all'installazione di PC-HOME, di cui si occupa questa spec.
