@@ -9,6 +9,7 @@ mod stats;
 
 use std::error::Error;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use transcribe_cpp::Backend;
@@ -42,6 +43,9 @@ enum Command {
         /// Drop the model file from the OS cache before loading (Windows only).
         #[arg(long)]
         evict_cache: bool,
+        /// Read the model file once, in large blocks, before loading it.
+        #[arg(long)]
+        preread: bool,
     },
     /// Measure how long a decode takes to return after a cancel request.
     Cancel {
@@ -71,6 +75,10 @@ enum Command {
         /// Number of open/close repetitions; 0 only lists the devices.
         #[arg(long, default_value_t = 10)]
         runs: usize,
+        /// Seconds to keep each capture open after the first block. Raise it
+        /// to unplug the microphone or suspend the machine meanwhile.
+        #[arg(long, default_value_t = 1)]
+        hold_s: u64,
         /// Load this model in parallel, as a cold `listen` would.
         #[arg(long)]
         load_model: Option<PathBuf>,
@@ -91,6 +99,9 @@ pub struct ModelArgs {
     /// CPU threads; 0 is the library default.
     #[arg(long, default_value_t = 0)]
     threads: i32,
+    /// Read the weights instead of memory-mapping the model file.
+    #[arg(long)]
+    no_mmap: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -124,7 +135,14 @@ fn main() -> Result<()> {
             runs,
             idle_ms,
             evict_cache,
-        } => asr::bench(&model, &audio, runs, idle_ms, evict_cache)?,
+            preread,
+        } => {
+            let file = asr::FileCache {
+                evict: evict_cache,
+                preread,
+            };
+            asr::bench(&model, &audio, runs, idle_ms, file)?
+        }
         Command::Cancel { model, audio, runs } => asr::cancel(&model, &audio, runs)?,
         Command::Cycles {
             model,
@@ -135,9 +153,16 @@ fn main() -> Result<()> {
         Command::Capture {
             device,
             runs,
+            hold_s,
             load_model,
             backend,
-        } => capture::run(device, runs, load_model, backend)?,
+        } => capture::run(
+            device,
+            runs,
+            Duration::from_secs(hold_s),
+            load_model,
+            backend,
+        )?,
     };
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

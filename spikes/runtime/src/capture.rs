@@ -34,6 +34,7 @@ impl Sink for CountingSink {
 pub fn run(
     device: Option<String>,
     runs: usize,
+    hold: Duration,
     load_model: Option<PathBuf>,
     backend: BackendArg,
 ) -> Result<Value> {
@@ -57,7 +58,7 @@ pub fn run(
     let mut attempts = Vec::new();
     let mut ready = Vec::new();
     for _ in 0..runs {
-        let attempt = measure_once(device.clone(), load_model.clone(), backend)?;
+        let attempt = measure_once(device.clone(), hold, load_model.clone(), backend)?;
         ready.extend(attempt["first_chunk_ms"].as_f64());
         attempts.push(attempt);
     }
@@ -74,6 +75,7 @@ pub fn run(
 /// Times are counted from the request, as `listen` to `ready` would be.
 fn measure_once(
     device: Option<String>,
+    hold: Duration,
     load_model: Option<PathBuf>,
     backend: BackendArg,
 ) -> Result<Value> {
@@ -120,7 +122,13 @@ fn measure_once(
         .recv_timeout(Duration::from_secs(10))
         .ok()
         .map(|at| round((at - start).as_secs_f64() * 1000.0));
-    thread::sleep(Duration::from_secs(1));
+    let hold_start = Instant::now();
+    let failure = failure_rx.recv_timeout(hold).ok().map(|error| {
+        json!({
+            "error": error,
+            "after_first_chunk_ms": ms(hold_start),
+        })
+    });
     let stop_start = Instant::now();
     let stopped = recorder.stop()?;
     let stop_ms = ms(stop_start);
@@ -146,6 +154,6 @@ fn measure_once(
         "digitally_silent_chunks": stopped.sink.silent_chunks,
         "dropped_frames": stopped.dropped_frames,
         "end_reason": format!("{:?}", stopped.end_reason),
-        "failure": failure_rx.try_recv().ok(),
+        "failure": failure,
     }))
 }

@@ -37,6 +37,7 @@ fn device_json(device: &Device) -> Value {
 fn load(args: &ModelArgs) -> Result<Model> {
     let options = ModelOptions {
         backend: args.backend.into(),
+        no_mmap: args.no_mmap,
         ..Default::default()
     };
     Ok(Model::load_with(&args.model, &options)?)
@@ -110,19 +111,35 @@ fn evict_from_cache(_path: &Path) -> Result<()> {
     Err("--evict-cache is only implemented on Windows; on macOS run `sudo purge` first".into())
 }
 
+/// What to do with the model file before the first load.
+pub struct FileCache {
+    pub evict: bool,
+    pub preread: bool,
+}
+
+/// transcribe.cpp 0.6.0 reads GPU weights in 4 KiB blocks on Windows, which is
+/// very slow on an uncached file. Reading it in large blocks first avoids that.
+fn preread(path: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut block = vec![0; 4 << 20];
+    while file.read(&mut block)? > 0 {}
+    Ok(())
+}
+
 pub fn bench(
     args: &ModelArgs,
     audio: &[PathBuf],
     runs: usize,
     idle_ms: u64,
-    evict_cache: bool,
+    file: FileCache,
 ) -> Result<Value> {
     let clips = audio
         .iter()
         .map(|path| Ok((file_name(path), read_wav(path)?)))
         .collect::<Result<Vec<_>>>()?;
     let options = run_options(args);
-    if evict_cache {
+    if file.evict {
         evict_from_cache(&args.model)?;
     }
 
@@ -130,6 +147,11 @@ pub fn bench(
     let start = Instant::now();
     init_backends_default()?;
     let init_ms = ms(start);
+    let start = Instant::now();
+    if file.preread {
+        preread(&args.model)?;
+    }
+    let preread_ms = file.preread.then(|| ms(start));
     let start = Instant::now();
     let model = load(args)?;
     let load_first_ms = ms(start);
@@ -191,9 +213,11 @@ pub fn bench(
         "model_file": file_name(&args.model),
         "model": info,
         "threads": args.threads,
+        "no_mmap": args.no_mmap,
         "language": args.language,
         "idle_ms": idle_ms,
-        "cache_evicted": evict_cache,
+        "cache_evicted": file.evict,
+        "preread_ms": preread_ms,
         "backend_init_ms": init_ms,
         "load_first_ms": load_first_ms,
         "session_ms": session_ms,
