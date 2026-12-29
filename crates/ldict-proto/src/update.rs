@@ -1,4 +1,4 @@
-//! What `ldict update` tells.
+//! What `local-dict-ai update` tells.
 //!
 //! The JSON form is the public contract of `--format json`. The last line is an
 //! [`UpdateReport`]; those before it, if something is downloaded, have the form

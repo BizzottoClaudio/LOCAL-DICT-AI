@@ -39,15 +39,15 @@ jobs:
         run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The daemon as it is really built, without the scripted mode.
-      - run: cargo test --package ldictd --locked
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted -- -D warnings
-      - run: cargo test --workspace --locked --features ldictd/scripted
+      - run: cargo test --package local-dict-ai-daemon --locked
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/scripted -- -D warnings
+      - run: cargo test --workspace --locked --features local-dict-ai-daemon/scripted
       # They write to the registry or load jobs into launchd, so they are not
       # run unless asked.
-      - run: "cargo test --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored"
+      - run: "cargo test --package local-dict-ai-daemon --locked --features local-dict-ai-daemon/scripted --test blackbox service:: -- --ignored"
       # The real microphone.
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/microphone,ldict-engine/fake-microphone -- -D warnings
-      - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/microphone,ldict-engine/fake-microphone -- -D warnings
+      - run: cargo test --package ldict-engine --package local-dict-ai-daemon --locked --features local-dict-ai-daemon/microphone,ldict-engine/fake-microphone
       # Says that it was skipped if the runner has no microphone.
       - run: cargo test --package ldict-engine --test microphone --locked --features microphone -- --ignored
 
@@ -62,17 +62,17 @@ jobs:
         include:
           - name: macOS ARM, Metal
             os: macos-latest
-            features: ldictd/metal
+            features: local-dict-ai-daemon/metal
           - name: Windows x64, CPU
             os: windows-latest
-            features: ldictd/transcribe-cpp
+            features: local-dict-ai-daemon/transcribe-cpp
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - *checkout
       - *toolchain
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,${{ matrix.features }} -- -D warnings
-      - run: cargo test --workspace --locked --features ldictd/scripted,${{ matrix.features }}
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/scripted,${{ matrix.features }} -- -D warnings
+      - run: cargo test --workspace --locked --features local-dict-ai-daemon/scripted,${{ matrix.features }}
 
   # The daemon as docs/windows.md builds it.
   windows-vulkan:
@@ -84,5 +84,5 @@ jobs:
       - *checkout
       - *toolchain
       - uses: ./.github/actions/vulkan-sdk
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,ldictd/vulkan,ldictd/microphone -- -D warnings
-      - run: cargo build --release --locked --features ldictd/vulkan,ldictd/microphone
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/scripted,local-dict-ai-daemon/vulkan,local-dict-ai-daemon/microphone -- -D warnings
+      - run: cargo build --release --locked --features local-dict-ai-daemon/vulkan,local-dict-ai-daemon/microphone

@@ -1,7 +1,7 @@
 //! Events of a listening session.
 //!
 //! The JSON form of [`ListenEvent`] is the public contract of
-//! `ldict listen --format jsonl`, one object per line:
+//! `local-dict-ai listen --format jsonl`, one object per line:
 //!
 //! ```json
 //! {"event":"model_ready"}
@@ -104,7 +104,7 @@ pub enum StopReason {
         /// The keyword, as written by the caller.
         keyword: String,
     },
-    /// `ldict stop`.
+    /// `local-dict-ai stop`.
     Stop,
     /// Silence after speech lasted longer than `--silence-timeout`.
     Silence,
@@ -135,7 +135,7 @@ pub enum ErrorKind {
     Busy,
     /// Microphone access is denied.
     MicDenied,
-    /// Microphone access has not been decided yet: run `ldict doctor`.
+    /// Microphone access has not been decided yet: run `local-dict-ai doctor`.
     MicNotDetermined,
     /// No usable input device, or it could not be opened.
     MicUnavailable,

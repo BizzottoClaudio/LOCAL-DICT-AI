@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ldict_ipc::windows::PipeTransport;
 use ldict_ipc::{BindError, ConnectError, Connection, Transport};
 
-const DATA: &str = "LDICT_TEST_CHILD_DATA";
+const DATA: &str = "LOCAL_DICT_AI_TEST_CHILD_DATA";
 
 /// Enough for a slow machine; reached only by a failing test.
 const LONG: Duration = Duration::from_secs(30);
@@ -23,7 +23,7 @@ const ONE_SECOND: Duration = Duration::from_secs(1);
 /// A data directory that no other test uses. Nothing is created on disk.
 fn data(test: &str) -> PathBuf {
     PathBuf::from(format!(
-        r"C:\ldict-test\processes\{}\{test}",
+        r"C:\local-dict-ai-test\processes\{}\{test}",
         std::process::id()
     ))
 }

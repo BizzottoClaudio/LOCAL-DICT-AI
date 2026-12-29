@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 /// Moves every path under one directory. Meant for tests and side-by-side
 /// installations.
-pub const HOME_VARIABLE: &str = "LDICT_HOME";
+pub const HOME_VARIABLE: &str = "LOCAL_DICT_AI_HOME";
 
-/// Name of the per-user directories. Provisional, like the name `ldict`.
-const APP: &str = "ldict";
+/// Name of the per-user directories.
+const APP: &str = "local-dict-ai";
 
 /// The locations used by CLI and daemon. Nothing is created on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,16 +42,16 @@ impl Paths {
 
     /// The log of the daemon.
     pub fn log_file(&self) -> PathBuf {
-        self.logs.join("ldictd.log")
+        self.logs.join("daemon.log")
     }
 
     /// The paths for an environment.
     ///
-    /// | | macOS | Windows | `LDICT_HOME` |
+    /// | | macOS | Windows | `LOCAL_DICT_AI_HOME` |
     /// |---|---|---|---|
-    /// | `data` | `~/Library/Application Support/ldict` | `%LOCALAPPDATA%\ldict` | the directory itself |
-    /// | `config` | `config.toml` in `data` | `%APPDATA%\ldict\config.toml` | `config.toml` |
-    /// | `logs` | `~/Library/Logs/ldict` | `%LOCALAPPDATA%\ldict\logs` | `logs` |
+    /// | `data` | `~/Library/Application Support/local-dict-ai` | `%LOCALAPPDATA%\local-dict-ai` | the directory itself |
+    /// | `config` | `config.toml` in `data` | `%APPDATA%\local-dict-ai\config.toml` | `config.toml` |
+    /// | `logs` | `~/Library/Logs/local-dict-ai` | `%LOCALAPPDATA%\local-dict-ai\logs` | `logs` |
     ///
     /// # Errors
     ///
@@ -104,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn ldict_home_moves_every_path() {
+    fn home_variable_moves_every_path() {
         let all = [HOME_VARIABLE, "HOME", "APPDATA", "LOCALAPPDATA"];
         let home = PathBuf::from(ROOT).join(HOME_VARIABLE);
         assert_eq!(
@@ -118,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_ldict_home_is_refused() {
+    fn relative_home_variable_is_refused() {
         let paths = Paths::resolve(|name| (name == HOME_VARIABLE).then(|| "relative".into()));
         assert_eq!(
             paths,
@@ -134,9 +134,9 @@ mod tests {
         assert_eq!(
             Paths::resolve(environment(&["HOME"])),
             Ok(Paths {
-                data: "/root/HOME/Library/Application Support/ldict".into(),
-                config: "/root/HOME/Library/Application Support/ldict/config.toml".into(),
-                logs: "/root/HOME/Library/Logs/ldict".into(),
+                data: "/root/HOME/Library/Application Support/local-dict-ai".into(),
+                config: "/root/HOME/Library/Application Support/local-dict-ai/config.toml".into(),
+                logs: "/root/HOME/Library/Logs/local-dict-ai".into(),
             })
         );
     }
@@ -147,9 +147,9 @@ mod tests {
         assert_eq!(
             Paths::resolve(environment(&["APPDATA", "LOCALAPPDATA"])),
             Ok(Paths {
-                data: r"C:\root\LOCALAPPDATA\ldict".into(),
-                config: r"C:\root\APPDATA\ldict\config.toml".into(),
-                logs: r"C:\root\LOCALAPPDATA\ldict\logs".into(),
+                data: r"C:\root\LOCALAPPDATA\local-dict-ai".into(),
+                config: r"C:\root\APPDATA\local-dict-ai\config.toml".into(),
+                logs: r"C:\root\LOCALAPPDATA\local-dict-ai\logs".into(),
             })
         );
     }

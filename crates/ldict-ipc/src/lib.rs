@@ -1,5 +1,5 @@
-//! Local transport between `ldict` and `ldictd`: byte streams between
-//! processes of the same user. It knows nothing about messages.
+//! Local transport between `local-dict-ai` and `local-dict-ai-daemon`: byte
+//! streams between processes of the same user. It knows nothing about messages.
 //!
 //! | Module | Transport |
 //! |---|---|

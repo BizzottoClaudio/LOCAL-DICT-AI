@@ -9,7 +9,7 @@ use super::{PipeTransport, connection};
 use crate::{ConnectError, Connection, SHUT_DOWN};
 
 /// The file name of the daemon.
-const PROGRAM: &str = "ldictd.exe";
+const PROGRAM: &str = "local-dict-ai-daemon.exe";
 
 /// How long the daemon can take to accept a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);

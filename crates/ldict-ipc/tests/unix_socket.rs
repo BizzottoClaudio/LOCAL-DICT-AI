@@ -34,7 +34,7 @@ fn directory(home: &Path) -> PathBuf {
 }
 
 fn socket(home: &Path) -> PathBuf {
-    home.join("run/ldictd.sock")
+    home.join("run/daemon.sock")
 }
 
 fn mode(path: &Path) -> u32 {
@@ -107,7 +107,7 @@ fn assert_insecure(result: Result<Box<dyn Listener>, BindError>) {
 // ---------------------------------------------------------------------------
 // Other processes: this same executable, running only `child_process`.
 
-const CHILD_VARIABLE: &str = "LDICT_IPC_TEST_CHILD";
+const CHILD_VARIABLE: &str = "LOCAL_DICT_AI_IPC_TEST_CHILD";
 
 struct Process {
     child: Child,
@@ -328,7 +328,7 @@ fn daemons_that_come_and_go_are_never_two() {
 fn deleted_files_do_not_confuse_daemons() {
     let (home, transport) = home();
     let mut first = transport.bind().unwrap();
-    fs::remove_file(home.path().join("run/ldictd.lock")).unwrap();
+    fs::remove_file(home.path().join("run/daemon.lock")).unwrap();
     assert_already_running(transport.bind());
     // `bind` asked who was there.
     drop(first.accept().unwrap());
@@ -352,7 +352,7 @@ fn socket_dir_is_0700_and_socket_0600() {
     assert_eq!(mode(&data), 0o700);
     assert_eq!(mode(&directory(&data)), 0o700);
     assert_eq!(mode(&socket(&data)), 0o600);
-    assert_eq!(mode(&data.join("run/ldictd.lock")), 0o600);
+    assert_eq!(mode(&data.join("run/daemon.lock")), 0o600);
 }
 
 #[test]
@@ -418,7 +418,7 @@ fn only_sockets_are_removed() {
 fn lock_that_is_not_a_regular_file_is_refused_without_blocking() {
     let (home, transport) = home();
     let (lock, target) = (
-        home.path().join("run/ldictd.lock"),
+        home.path().join("run/daemon.lock"),
         home.path().join("target"),
     );
     // Makes `connect` look at the lock.
@@ -459,8 +459,8 @@ fn files_of_another_user_are_refused() {
         return;
     }
     for (name, original) in [
-        ("ldictd.sock", "/private/var/run/mDNSResponder"),
-        ("ldictd.lock", "/private/etc/hosts"),
+        ("daemon.sock", "/private/var/run/mDNSResponder"),
+        ("daemon.lock", "/private/etc/hosts"),
     ] {
         let (home, transport) = home();
         let path = directory(home.path()).join(name);

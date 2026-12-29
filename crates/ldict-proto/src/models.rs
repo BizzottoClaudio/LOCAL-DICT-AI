@@ -1,4 +1,4 @@
-//! What `ldict models` tells about the models.
+//! What `local-dict-ai models` tells about the models.
 //!
 //! The JSON forms are the public contract of `--format json`. `models list`
 //! prints one array of [`ModelInfo`]; `models pull` prints one
