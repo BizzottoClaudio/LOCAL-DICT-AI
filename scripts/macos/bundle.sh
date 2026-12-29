@@ -118,9 +118,10 @@ assemble() {
     (cd "$REPO" && cargo build --release --locked -p local-dict-ai -p local-dict-ai-daemon --features "$features")
 
     version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/Cargo.toml" | head -1)
-    rm -rf "${BUILT:?}"; mkdir -p "$BUILT/Contents/MacOS"
+    rm -rf "${BUILT:?}"; mkdir -p "$BUILT/Contents/MacOS" "$BUILT/Contents/Resources"
     # The client travels with the daemon, so that they always match.
     cp "$TARGET/release/local-dict-ai-daemon" "$TARGET/release/local-dict-ai" "$BUILT/Contents/MacOS/"
+    cp "$REPO/LICENSE" "$REPO/THIRD-PARTY-LICENSES.txt" "$BUILT/Contents/Resources/"
     # 14.2 is what the capture library links against.
     cat > "$BUILT/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

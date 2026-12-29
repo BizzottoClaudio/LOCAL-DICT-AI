@@ -11,6 +11,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Programs = 'local-dict-ai.exe', 'local-dict-ai-daemon.exe'
+# In the zip, and so next to the programs that were installed from a release.
+$Licenses = 'LICENSE', 'THIRD-PARTY-LICENSES.txt'
 $Features = 'local-dict-ai-daemon/vulkan,local-dict-ai-daemon/microphone'
 $Repo = Split-Path (Split-Path $PSScriptRoot)
 # Relative to the repository, where cargo runs.
@@ -73,7 +75,7 @@ function Build {
     New-Item -ItemType Directory -Force $output | Out-Null
     Set-Content -LiteralPath "$output\version.txt" -Encoding Ascii $version, "commit $commit"
     $zip = "$output\$($version -replace ' ', '-')-$commit.zip"
-    $files = @($Programs | ForEach-Object { "$Release\$_" }) + "$output\version.txt"
+    $files = @($Programs | ForEach-Object { "$Release\$_" }) + @($Licenses | ForEach-Object { "$Repo\$_" }) + "$output\version.txt"
     Compress-Archive -Force -LiteralPath $files -DestinationPath $zip
     Write-Output "built $zip"
 }
@@ -154,6 +156,9 @@ function Uninstall {
     Invoke-Client $Destination 'service', $action
     if ($LASTEXITCODE) { Fail 'the daemon does not stop: the programs were not removed' }
     Remove-Files '', '.old', '.new'
+    foreach ($name in $Licenses) {
+        if (Test-Path -LiteralPath "$Destination\$name") { Remove-Item -Force -LiteralPath "$Destination\$name" }
+    }
     # Left by `local-dict-ai update`.
     Get-ChildItem -LiteralPath $Destination -Filter 'local-dict-ai*.exe.*.replaced' | Remove-Item -Force
     if (-not (Get-ChildItem -Force -LiteralPath $Destination)) { Remove-Item -LiteralPath $Destination }

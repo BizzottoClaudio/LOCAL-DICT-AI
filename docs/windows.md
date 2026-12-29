@@ -76,7 +76,7 @@ From sources: `powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps
 | `install`, `update` | Builds, stops the daemon, replaces the programs and restarts it. They can be repeated, even with the daemon running: a dictation in progress ends with the text dictated up to that point. `update` requires the programs to be there already |
 | `rollback` | If the new copy does not answer the script says so, and the previous one stays next to it with the `.old` suffix: this command puts it back in place. When the new one answers, `.old` disappears |
 | `uninstall` | Stops the daemon, removes the start at login, if it is that of this copy, and the programs. Configuration, models and logs remain |
-| `build` | Only builds, and puts the two programs, with version and commit in `version.txt`, into a zip under `target\windows` |
+| `build` | Only builds, and puts the two programs, with the licenses and with version and commit in `version.txt`, into a zip under `target\windows` |
 
 The start at login is registered only by `local-dict-ai service install`: an update does not change it.
 

@@ -4,23 +4,24 @@
 
 ## Publishing a release
 
-1. Update `version` in `Cargo.toml`, in the form `X.Y.Z`, then `cargo check --workspace`, which updates `Cargo.lock`. Commit on `main` and green CI.
-2. Create the tag with the same version and push it:
+1. If the dependencies have changed, `scripts/licenses/generate.sh`, which writes `THIRD-PARTY-LICENSES.txt`.
+2. Update `version` in `Cargo.toml`, in the form `X.Y.Z`, then `cargo check --workspace`, which updates `Cargo.lock`. Commit on `main` and green CI.
+3. Create the tag with the same version and push it:
 
    ```sh
    git tag v0.2.0
    git push origin v0.2.0
    ```
 
-3. The "Release" workflow checks that tag and version match, builds the packages for the two systems and publishes the release when they are all ready. If one part fails it publishes nothing.
+4. The "Release" workflow checks that tag and version match, builds the packages for the two systems and publishes the release when they are all ready. If one part fails it publishes nothing.
 
 - An update only happens towards a higher version. A bad release is fixed by publishing another one with a higher number: removing it does not roll back those who have already installed it.
 - Run by hand (`gh workflow run release.yml`), the workflow builds the packages without publishing: they are downloaded from the run's page.
 
 | Release file | Content |
 |---|---|
-| `local-dict-ai-windows-x86_64.zip` | `local-dict-ai.exe`, `local-dict-ai-daemon.exe`, `version.txt` |
-| `local-dict-ai-macos-aarch64.zip` | `LocalDictAI.app` without the final signature, `bundle.sh` |
+| `local-dict-ai-windows-x86_64.zip` | `local-dict-ai.exe`, `local-dict-ai-daemon.exe`, `version.txt`, `LICENSE`, `THIRD-PARTY-LICENSES.txt` |
+| `local-dict-ai-macos-aarch64.zip` | `LocalDictAI.app` without the final signature, with the licenses in `Contents/Resources`, and `bundle.sh` |
 | `local-dict-ai-release.json` | Version, and for each system file, size and SHA-256 |
 
 ## What `local-dict-ai update` does

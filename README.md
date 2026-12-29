@@ -22,28 +22,57 @@ It is tested mainly on dictation in Italian with English technical terms, for sh
 
 ## Installation
 
-It is built from source. The full guide, with requirements, permissions, model download and troubleshooting, is per system:
+From the latest [release](https://github.com/BizzottoClaudio/LOCAL-DICT-AI/releases/latest), without compilers or administrator rights. It is an early version, used from the terminal: the text of a dictation comes out there, not in the application you are writing in.
 
-- [macOS](docs/macos.md): macOS 14.2 or later.
+### macOS
 
-  ```sh
-  scripts/macos/bundle.sh install
-  ```
-
-- [Windows](docs/windows.md): x64, GPU with a Vulkan driver.
-
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File scripts\windows\build.ps1 install
-  ```
-
-After installation a model must be downloaded (about 740 MB for Parakeet):
+Apple Silicon, macOS 14.2 or later. The program is not notarised by Apple, so download it with these commands and not with the browser, or macOS blocks it. In Terminal:
 
 ```sh
-local-dict-ai models pull parakeet-tdt-0.6b-v3
-local-dict-ai models default parakeet-tdt-0.6b-v3
+cd "$(mktemp -d)"
+curl -fLO https://github.com/BizzottoClaudio/LOCAL-DICT-AI/releases/latest/download/local-dict-ai-macos-aarch64.zip
+unzip -q local-dict-ai-macos-aarch64.zip
+./bundle.sh install
+cli=~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai
+$cli doctor
 ```
 
-`local-dict-ai` is not added to the `PATH`: the guides give the full path. `local-dict-ai doctor` says what prevents dictation and how to fix it.
+`doctor` has macOS ask for the microphone: accept. It then says that the model is missing. Download it (740 MB) and dictate, ending with "end dictation" and a pause:
+
+```sh
+$cli models pull parakeet-tdt-0.6b-v3
+$cli models default parakeet-tdt-0.6b-v3
+$cli listen --stop-keyword "end dictation"
+```
+
+The daemon starts at login; `$cli service uninstall` stops it and prevents that. To remove everything but configuration and models, `./bundle.sh purge` from the same package.
+
+### Windows
+
+x64, a GPU with a Vulkan driver, and the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which is often already there. The programs are not signed: if Windows blocks them, see [the guide](docs/windows.md). In PowerShell:
+
+```powershell
+$programs = "$env:LOCALAPPDATA\Programs\local-dict-ai"
+curl.exe -fLo "$env:TEMP\local-dict-ai.zip" https://github.com/BizzottoClaudio/LOCAL-DICT-AI/releases/latest/download/local-dict-ai-windows-x86_64.zip
+Expand-Archive "$env:TEMP\local-dict-ai.zip" $programs
+$cli = "$programs\local-dict-ai.exe"
+```
+
+Download the model (740 MB) and dictate, ending with "end dictation" and a pause:
+
+```powershell
+& $cli models pull parakeet-tdt-0.6b-v3
+& $cli models default parakeet-tdt-0.6b-v3
+& $cli listen --stop-keyword "end dictation"
+```
+
+The first dictation can take 10-20 seconds more. The daemon does not start at login, unless you run `& $cli service install`; the commands that need it start it. To remove the programs, `& $cli service uninstall` and delete the folder in `$programs`.
+
+### After installing
+
+`cli` holds only in that window: `local-dict-ai` is not added to the `PATH`. `local-dict-ai doctor` says what prevents dictation and how to fix it, and `local-dict-ai update` installs the next release.
+
+The guides for [macOS](docs/macos.md) and [Windows](docs/windows.md) have the configuration, the troubleshooting and how to build from source. Problems can be reported in the [issues](https://github.com/BizzottoClaudio/LOCAL-DICT-AI/issues).
 
 ## Use from an application
 
@@ -62,4 +91,4 @@ It is written in Rust. `local-dict-ai` (the CLI) talks over a local socket to `l
 
 ## License
 
-[MIT](LICENSE). The embedded Silero VAD model is also MIT ([license](crates/ldict-engine/assets/silero-vad.LICENSE)). The speech models are downloaded separately and have their own licenses.
+[MIT](LICENSE). The software included in the programs has its own licenses, in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). The speech models are downloaded separately and have their own licenses.

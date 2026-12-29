@@ -1,0 +1,16 @@
+Third-party software in the programs of Local Dict AI, on macOS and Windows.
+Made by scripts/licenses/generate.sh.
+
+transcribe-cpp-sys contains transcribe.cpp, ggml, miniz and Silero VAD. The
+daemon also contains the weights of Silero VAD (MIT, Copyright (c) 2020-present
+Silero Team), converted by handy-computer to GGUF for transcribe.cpp.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}, used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}
