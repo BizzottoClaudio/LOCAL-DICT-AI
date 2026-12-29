@@ -145,12 +145,10 @@ impl Installation {
         self.home.log().matches("] listening").count()
     }
 
+    /// In a new account not even the key is there, until something creates it.
     fn registered(&self) -> Option<String> {
-        CURRENT_USER
-            .open(RUN_KEY)
-            .unwrap()
-            .get_string(&self.value)
-            .ok()
+        let key = CURRENT_USER.open(RUN_KEY).ok()?;
+        key.get_string(&self.value).ok()
     }
 
     /// This program, under the name of the daemon, in a directory of its own.
