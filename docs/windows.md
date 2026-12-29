@@ -70,7 +70,7 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 | Exit 5 | Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso |
 | Exit 6 | Il messaggio dice se il modello non è scaricato, se non supporta la lingua o se la GPU di `config.toml` non esiste, con l'elenco di quelle disponibili |
 | Decodifiche di secondi, `status` dice `CPU` | La GPU non è utilizzabile o non ha memoria libera: chiudere ciò che la occupa e riavviare il daemon |
-| Dopo molti cambi di modello la memoria video non torna libera | Fino a circa 1 GB resta al processo: riavviare il daemon |
+| Dopo molti cambi di modello la memoria video non torna libera | Fino a circa 1,2 GB resta al processo: riavviare il daemon |
 
 ## Sviluppo
 
