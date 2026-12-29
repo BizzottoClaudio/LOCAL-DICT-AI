@@ -173,8 +173,9 @@ mod tests {
 
     #[test]
     fn unreadable_file_is_an_error_that_names_it() {
-        let directory = std::env::temp_dir();
-        let error = Config::load(&directory).unwrap_err().to_string();
-        assert!(error.contains(&*directory.display().to_string()), "{error}");
+        let directory = tempfile::tempdir().unwrap();
+        let error = Config::load(directory.path()).unwrap_err().to_string();
+        let name = directory.path().display().to_string();
+        assert!(error.contains(&name), "{error}");
     }
 }

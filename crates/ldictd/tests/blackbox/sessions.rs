@@ -417,6 +417,8 @@ fn clock_jump_forward_unloads_an_idle_model_and_does_not_touch_a_session() {
     assert_eq!(daemon.home.status().model, ModelState::Loaded);
     daemon.open("more");
     listen.finish().assert(0, "uno\n");
+    // The timer is armed after the end is sent: the answer comes later still.
+    daemon.home.status();
     assert_eq!(daemon.count("unload"), 0);
 
     daemon.advance(JUMP);

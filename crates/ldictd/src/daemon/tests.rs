@@ -274,6 +274,8 @@ fn idle_model_is_unloaded_by_the_clock() {
     let engine = ScriptedEngine::new([DecodeStep::text("fine dettatura")]);
     let (daemon, _, log) = Running::dictating(engine, &[]);
     daemon.listen().end();
+    // The timer is armed after the end is sent: the answer comes later still.
+    daemon.status();
     daemon.clock.advance(Duration::from_secs(60 * 60 - 1));
     assert_eq!(daemon.status().model, ModelState::Loaded);
     daemon.clock.advance(Duration::from_secs(1));
