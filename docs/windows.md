@@ -43,19 +43,32 @@ In PowerShell, dalla radice del repo:
    target\release\ldict.exe listen --stop-keyword "fine dettatura"
    ```
 
-   Il testo esce su stdout. Il microfono è quello di ingresso predefinito del sistema. La primissima dettatura con ogni modello, e la prima dopo un aggiornamento del driver, può far aspettare il testo 10-20 secondi: il driver compila gli shader.
+   Il testo esce su stdout. Il microfono è quello di ingresso predefinito del sistema, salvo [sceglierne un altro](#scelta-del-microfono). La primissima dettatura con ogni modello, e la prima dopo un aggiornamento del driver, può far aspettare il testo 10-20 secondi: il driver compila gli shader.
 
 ## Configurazione
 
 `%APPDATA%\ldict\config.toml`, tutto facoltativo. Dopo una modifica il daemon va riavviato.
 
 ```toml
+device = "Microfono (USB Audio)"              # nome o id; senza, il predefinito di sistema
 language = "it"                               # Whisper e Qwen3-ASR; Parakeet la rileva da solo
 vocabulary = ["pull request", "Kubernetes"]   # termini da preferire, i più importanti per primi
 gpu = "NVIDIA GeForce RTX 5070"               # "off" per la CPU; senza, la scelta è automatica
 ```
 
-`--language` e `--vocabulary` valgono per una sola dettatura. Il vocabolario aiuta Whisper e Qwen3-ASR, poco o nulla Parakeet. `ldict status` dice su quale dispositivo è caricato il modello.
+`--device`, `--language` e `--vocabulary` valgono per una sola dettatura. Il vocabolario aiuta Whisper e Qwen3-ASR, poco o nulla Parakeet. `ldict status` dice su quale dispositivo è caricato il modello.
+
+## Scelta del microfono
+
+```powershell
+target\release\ldict.exe devices list                      # nome e id; * è il predefinito di sistema
+target\release\ldict.exe listen --device "Microfono (USB Audio)" --stop-keyword "fine dettatura"
+```
+
+- Il nome va scritto per intero, le maiuscole non contano. Se due microfoni hanno lo stesso nome serve l'id.
+- `--device` vale per una sola dettatura e pretende quel microfono: se manca, exit 5 con l'elenco di quelli collegati.
+- `device` in `config.toml` è una preferenza: se il microfono non è collegato si usa il predefinito di sistema, con un avviso su stderr. Appena lo si ricollega torna in uso, senza riavviare il daemon.
+- Con `--format jsonl` l'evento `ready` dice quale microfono è in uso.
 
 ## Se qualcosa non va
 
@@ -67,13 +80,14 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 | Build: CMake non trovato | Il `PATH` del passo 1; con Visual Studio completo la cartella è `Community` o `Professional` sotto `Program Files` |
 | Build: `failed to remove file` su `ldictd.exe` | Il daemon è in esecuzione: `Stop-Process -Name ldictd` |
 | Exit 3, daemon non in esecuzione | Passo 2; se si chiude subito, il motivo è nel log |
-| Exit 5 | Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso |
+| Exit 5 | Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso. Se il microfono scelto non esiste o il suo nome è ambiguo, il messaggio elenca quelli collegati |
 | Exit 6 | Il messaggio dice se il modello non è scaricato, se non supporta la lingua o se la GPU di `config.toml` non esiste, con l'elenco di quelle disponibili |
 | Decodifiche di secondi, `status` dice `CPU` | La GPU non è utilizzabile o non ha memoria libera: chiudere ciò che la occupa e riavviare il daemon |
 | Dopo molti cambi di modello la memoria video non torna libera | Fino a circa 1,2 GB resta al processo: riavviare il daemon |
 
 ## Sviluppo
 
+- Elenco dei microfoni dal sistema vero, senza aprirne: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored lists_the_devices --nocapture`.
 - Senza Vulkan: `--features ldictd/transcribe-cpp`, solo CPU. Senza motore, per i test: `--features ldictd/scripted`.
 - Modelli reali, con una propria registrazione in italiano, WAV mono a 16 kHz, e accanto un `.txt` con lo stesso nome e la trascrizione. Le ultime due parole fanno da keyword:
 

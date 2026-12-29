@@ -52,9 +52,11 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
 
 - La cattura parte subito e l'audio viene bufferizzato mentre il modello carica. Il microfono è aperto solo durante la sessione.
 - Microfono: di default il dispositivo di input predefinito del sistema, letto all'inizio di ogni sessione. In alternativa uno scelto fra quelli rilevati dal sistema:
-  - `devices list` elenca id e nome di ogni dispositivo e indica il predefinito;
-  - `--device` accetta id o nome; in configurazione si può fissare un dispositivo preferito;
-  - un `--device` esplicito che non esiste dà exit 5; un dispositivo preferito in configurazione che non è collegato fa ripiegare sul predefinito di sistema;
+  - `devices list` elenca id e nome di ogni dispositivo e indica il predefinito, senza aprire il microfono né chiedere il permesso, anche a sessione aperta; se il sistema audio non risponde entro 10 secondi dà exit 5, e intanto gli altri comandi funzionano;
+  - `--device` e la chiave `device` in configurazione accettano l'id o, se nessuno coincide, il nome senza distinguere le maiuscole; `--device` vince;
+  - un `--device` esplicito che non esiste, o che sparisce prima dell'apertura, dà exit 5 con l'elenco di quelli disponibili; un dispositivo preferito in configurazione che non è collegato fa ripiegare sul predefinito di sistema, con un avviso su stderr. Se è collegato ma non si apre, per esempio perché un'altra applicazione lo tiene in esclusiva, è un errore anche quello in configurazione;
+  - un nome condiviso da più dispositivi dà sempre exit 5 con gli id fra cui scegliere;
+  - l'elenco si legge a ogni sessione che sceglie un dispositivo: uno collegato dopo l'avvio del daemon si usa senza riavvio;
   - l'evento `ready` riporta il dispositivo effettivamente usato.
 - Ogni sessione ha un id, scelto dal chiamante con `--session-id` o generato. `stop` e `cancel` possono indicarlo, così uno `stop` in ritardo non chiude la sessione di un'altra applicazione.
 - Il daemon manda ogni segmento alla CLI appena è pronto, anche in modalità `text`. La CLI accumula: se il daemon muore o l'audio si guasta, il chiamante riceve comunque il testo dettato fino a quel punto, con un exit code di errore.
@@ -103,7 +105,7 @@ ldict listen [--stop-keyword <testo>]...   ripetibile
              [--model <id|percorso.gguf>] [--language <codice>]
              [--vocabulary <termine>]...   ripetibile
              [--timeout <s>] [--no-speech-timeout <s>] [--silence-timeout <s>]
-             [--format text|jsonl] [--keep-keyword] [--device <nome>]
+             [--format text|jsonl] [--keep-keyword] [--device <id|nome>]
 ldict stop   [--session <id>]
 ldict cancel [--session <id>]
 ldict status
@@ -120,6 +122,7 @@ ldict doctor
 - `--language` vince su `language` in configurazione. Una lingua che il modello non supporta dà exit 6 senza scaricarlo dalla memoria; Parakeet la ignora. Il controllo si può fare solo a modello carico, quindi `ready` può precedere l'errore.
 - `--vocabulary` passa al modello i termini tecnici da preferire; si somma a `vocabulary` in configurazione, con i termini della riga di comando per primi. Al massimo 100 termini in tutto, di 50 caratteri, senza `<`, `>`, `[`, `]`, che nei modelli delimitano i token di controllo: altrimenti exit 2. Un modello che non lo supporta lo ignora e lo dice su stderr; quelli del catalogo lo supportano tutti.
 - `gpu` in configurazione: assente, scelta automatica con ripiego su CPU; `"off"`, CPU; altrimenti il nome della GPU, e se non esiste exit 6 con l'elenco di quelle disponibili.
+- `devices list` scrive una riga per dispositivo, con il nome, l'id e `*` accanto al predefinito; con `--format json` un array di oggetti `{"id", "name", "default"}`, vuoto se non c'è alcun microfono.
 - I comandi di interrogazione (`status`, `devices list`, `models list`, `doctor`, avanzamento di `pull`) accettano `--format json`. Quello di `pull` è un oggetto per riga su stdout; in formato testo l'avanzamento va su stderr.
 - `--model` e `model` in configurazione: un valore uguale a un id del catalogo è un id, ogni altro valore è un percorso. Un modello non scaricato dà exit 6 con il comando `pull` da eseguire: nessun comando scarica da sé.
 - `models pull` riprende un download interrotto e verifica un modello già presente. Ctrl+C o la chiusura della connessione lo annullano; un client che non legge l'avanzamento no.
@@ -146,7 +149,7 @@ Eventi di `listen --format jsonl`:
 | 2 | Uso errato, id di modello sconosciuto, vocabolario oltre i limiti, `config.toml` non valido | No |
 | 3 | Daemon irraggiungibile o in chiusura, o protocollo non allineato: non è partito nulla, si può ritentare | No |
 | 4 | Occupato: altra sessione in corso, modello in uso o altro comando sullo stesso modello | No |
-| 5 | Microfono negato, non ancora autorizzato o assente | No |
+| 5 | Microfono negato, non ancora autorizzato, assente o ambiguo, o elenco dei microfoni non disponibile | No |
 | 6 | Modello non disponibile (non scaricato o non caricabile, lingua non supportata, GPU inesistente) o download fallito | No |
 | 7 | Troncato alla durata massima | Sì, parziale |
 | 8 | Guasto audio a sessione aperta | Sì, parziale |

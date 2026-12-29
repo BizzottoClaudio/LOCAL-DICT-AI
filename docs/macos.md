@@ -37,9 +37,9 @@ Dalla radice del repo, in Terminale:
    ~/Applications/LDict.app/Contents/MacOS/ldict listen --stop-keyword "fine dettatura"
    ```
 
-   Il testo esce su stdout. Con `--format jsonl` l'evento `ready` dice da quando il microfono ascolta e quale dispositivo usa: è quello di ingresso predefinito del sistema.
+   Il testo esce su stdout. Con `--format jsonl` l'evento `ready` dice da quando il microfono ascolta e quale dispositivo usa: è quello di ingresso predefinito del sistema, salvo [sceglierne un altro](windows.md#scelta-del-microfono).
 
-Lingua, vocabolario e GPU si configurano come in [windows.md](windows.md#configurazione), nel `config.toml` del punto 3.
+Microfono, lingua, vocabolario e GPU si configurano come in [windows.md](windows.md#configurazione), nel `config.toml` del punto 3.
 
 Per scrivere solo `ldict`: `ln -s ~/Applications/LDict.app/Contents/MacOS/ldict` in una directory del `PATH`.
 
@@ -62,12 +62,13 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 | Exit 3, daemon non in esecuzione | `bundle.sh restart`, poi i log in `~/Library/Logs/ldict/` |
 | Exit 5, accesso non ancora autorizzato | `bundle.sh authorize` |
 | Exit 5, accesso negato | Impostazioni di Sistema, Privacy e sicurezza, Microfono, LDict |
+| Exit 5, microfono inesistente o nome ambiguo | Il messaggio elenca quelli collegati, come `ldict devices list`: correggere `--device`, o `device` in `config.toml` |
 | Exit 6 | `ldict models list`: il modello predefinito, segnato con `*`, deve essere scaricato. Se è un percorso, controllarlo in `config.toml`. Il messaggio può anche dire che il modello non supporta la lingua, o che la GPU di `config.toml` non esiste |
 | Exit 8 | Microfono scollegato, riconfigurato o Mac sospeso durante la dettatura. Si riparte con un nuovo `listen` |
-| `listen` non sente nulla | Controllare il dispositivo di ingresso e il livello nelle impostazioni Suono |
+| `listen` non sente nulla | Controllare in `ready` quale microfono è in uso, il dispositivo di ingresso e il livello nelle impostazioni Suono |
 
 ## Sviluppo
 
 - `cargo run -p ldictd --features microphone` funziona, ma il microfono è attribuito al terminale: il log lo segnala. Con `LDICT_HOME` diverso non interferisce con il daemon installato.
 - Test su un microfono finto: `cargo test -p ldict-engine --features fake-microphone`.
-- Test sul microfono vero, che non conserva l'audio e si dichiara `SKIPPED` se mancano dispositivo o permesso: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored`. Usa il permesso del terminale.
+- Test sul microfono vero, che non conserva l'audio e si dichiara `SKIPPED` se mancano dispositivo o permesso: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored`. Usa il permesso del terminale. Con `lists_the_devices` in fondo chiede solo l'elenco dei dispositivi, senza aprirne.
