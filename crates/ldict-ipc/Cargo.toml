@@ -22,6 +22,7 @@ nix = { version = "0.32", features = ["socket", "user"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { workspace = true, features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",
