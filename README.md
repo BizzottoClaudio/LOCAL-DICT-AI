@@ -59,3 +59,7 @@ It is written in Rust. `local-dict-ai` (the CLI) talks over a local socket to `l
 | [PLAN.md](PLAN.md) | Architecture, decisions, CLI contract |
 | [TEST-PLAN.md](TEST-PLAN.md) | Test strategy |
 | [docs/release.md](docs/release.md) | Releases and updates |
+
+## License
+
+[MIT](LICENSE). The embedded Silero VAD model is also MIT ([license](crates/ldict-engine/assets/silero-vad.LICENSE)). The speech models are downloaded separately and have their own licenses.
