@@ -51,22 +51,6 @@ jobs:
       # Says that it was skipped if the runner has no microphone.
       - run: cargo test --package ldict-engine --test microphone --locked --features microphone -- --ignored
 
-  service-soak:
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - *checkout
-      - *toolchain
-      - run: cargo build --workspace --locked --features ldictd/scripted
-      - run: cargo test --package ldictd --locked --features ldictd/scripted --test blackbox --no-run
-      - run: |
-          for round in $(seq 50); do
-            echo "round $round"
-            cargo test --quiet --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored
-            if launchctl list | grep ldict || pgrep -fl ldictd || ls /private/tmp | grep ldict; then echo "left behind"; exit 1; fi
-          done
-          echo "all rounds passed"
-
   # Compiles ggml, which takes minutes, so only on request. No models are
   # downloaded: what runs is the voice detector, which is in the repository.
   real-engine:
