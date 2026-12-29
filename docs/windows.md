@@ -76,9 +76,24 @@ device = "Microfono (USB Audio)"              # nome o id; senza, il predefinito
 language = "it"                               # Whisper e Qwen3-ASR; Parakeet la rileva da solo
 vocabulary = ["pull request", "Kubernetes"]   # termini da preferire, i più importanti per primi
 gpu = "NVIDIA GeForce RTX 5070"               # "off" per la CPU; senza, la scelta è automatica
+idle_unload_s = 3600                          # secondi senza dettature dopo cui il modello lascia la memoria; 0 = mai
 ```
 
-`--device`, `--language` e `--vocabulary` valgono per una sola dettatura. Il vocabolario aiuta Whisper e Qwen3-ASR, poco o nulla Parakeet. `ldict status` dice su quale dispositivo è caricato il modello.
+`--device`, `--language` e `--vocabulary` valgono per una sola dettatura. Il vocabolario aiuta Whisper e Qwen3-ASR, poco o nulla Parakeet. `ldict status` dice su quale dispositivo è caricato il modello, o che non è caricato (`not loaded`): la dettatura successiva lo ricarica, e intanto l'audio viene già registrato.
+
+## Fine della dettatura
+
+Oltre alla keyword e a `ldict stop`:
+
+| Opzione di `listen` | Effetto |
+|---|---|
+| `--silence-timeout 3` | Chiude, con il testo, dopo 3 secondi di silenzio successivi al parlato |
+| `--no-speech-timeout 10` | Chiude se nessuno parla entro 10 secondi |
+| `--timeout 60` | Durata massima, exit 7 se la raggiunge; senza, 5 minuti |
+| `--cancel-on-stdin-eof` | Annulla, exit 130, quando si chiude lo stdin |
+
+- Con `--format jsonl` il motivo è `stop_reason` nell'evento `end`: `silence`, `no_speech`, `timeout`.
+- `--cancel-on-stdin-eof` serve alle applicazioni che avviano `ldict`: gli danno una pipe come stdin e la tengono aperta, così se cadono il microfono si chiude. La pipe non deve essere ereditata da altri processi, che la terrebbero aperta. Con lo stdin vuoto (`NUL`) l'annullamento è immediato; in una console lo provoca Ctrl+Z seguito da Invio.
 
 ## Scelta del microfono
 

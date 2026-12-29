@@ -72,7 +72,8 @@ Accompagna `PLAN.md`. Nasce dalla revisione avversaria del piano: ogni problema 
 | Keyword | `keyword_empty_after_normalization_is_usage_error`; `apostrophe_and_hyphen_normalize_to_space`; `diacritics_fold_matches_both_ways`; `keyword_boost_off_by_default` |
 | Taglio a 30 s | `forced_cut_picks_latest_vad_minimum_in_last_5s`; `forced_cut_has_no_overlap` |
 | Exit code | tabella `exit_code_matrix` (ogni `stop_reason` × testo vuoto o no × formato); `keyword_only_utterance_exits_0_with_empty_text`; `noise_only_session_exits_1`; `max_duration_exits_7_with_partial_text` |
-| Timeout | `max_duration_default_applies_without_flag`; `no_speech_timeout_fires_in_audio_time`; `no_speech_timer_disarms_only_on_nonempty_text` |
+| Timeout | `max_duration_default_applies_without_flag`; `no_speech_timeout_fires_in_audio_time`; `no_speech_timer_disarms_only_on_nonempty_text`; `silence_timeout_counts_from_the_end_of_the_speech`; `noise_neither_starts_nor_restarts_the_silence_timeout`; `silence_decision_waits_for_the_text_of_a_segment_in_progress` |
+| Limiti insieme | `the_text_decides_which_of_the_three_timeouts_comes_first`; `the_earlier_of_silence_and_max_duration_wins_in_the_same_block`; `stop_cancel_and_faults_win_over_a_silence_still_to_be_decided` |
 | Idle | `idle_fire_during_listen_start_never_unloads_in_session`; `idle_zero_disables_unload` |
 | Allucinazioni | `blocklisted_hallucination_segment_is_dropped` (se lo spike 3 introduce la lista) |
 | Giunzione | file di riferimento `segment_join_punctuation` |
@@ -92,6 +93,9 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 - `permission_not_determined_exits_5_without_opening`.
 - `blocked_client_is_cancelled_after_write_timeout_and_audio_keeps_flowing`.
 - `stdout_closed_by_consumer_is_silent_cancel`, anche senza eventi in arrivo; `ctrl_c_cancels_and_exits_130` (su Windows con Ctrl+Break, che passa dallo stesso gestore).
+- `silence_timeout_ends_the_session_with_its_text`, con un silenzio più lungo prima del parlato; `limits_that_expire_together_are_decided_by_the_text`.
+- `--cancel-on-stdin-eof`: `end_of_stdin_cancels_the_session`, dopo più dati di quanti ne tenga una pipe; `stdin_closed_from_the_start_cancels_at_once`, con dispositivo nullo, file e pipe; `killed_caller_cancels_the_session`; `open_stdin_does_not_hold_the_end_of_the_session`; `stdin_is_not_read_without_the_option`; su Windows anche `console_does_not_hold_the_end_of_the_session` e `ctrl_z_in_the_console_cancels_the_session`.
+- Idle: `idle_time_comes_from_the_configuration_and_zero_disables_it`; `session_that_starts_as_the_model_expires_loads_it_again`; `idle_time_starts_when_a_load_without_a_session_ends`; `clock_jump_forward_unloads_an_idle_model_and_does_not_touch_a_session`, che fa da sospensione.
 - `stop_in_the_middle_of_a_sentence_returns_it`; `session_cancelled_before_the_opening_does_not_open_the_microphone`.
 - `slow_closing_of_the_microphone_holds_the_next_opening_but_not_the_text`; `audio_is_freed_as_soon_as_no_segment_can_need_it`.
 - Arresto: `listen_that_arrives_during_the_shutdown_is_refused_as_not_started` e `clients_in_the_queue_at_the_shutdown_get_an_answer` (exit 3); la sessione in corso termina con exit 70 e testo parziale.
