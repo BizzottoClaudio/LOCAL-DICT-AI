@@ -90,11 +90,13 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
 - macOS: directory del socket 0700, verificata a ogni avvio (proprietario, non symlink), `bind` con umask 077. Se il file socket esiste, il daemon prova a connettersi e lo rimuove solo se nessuno risponde.
 - Windows: pipe creata con `FILE_FLAG_FIRST_PIPE_INSTANCE` e `PIPE_REJECT_REMOTE_CLIENTS`, DACL per il solo utente, sempre un'istanza in ascolto.
 - Avvio dalla CLI: su macOS solo tramite `launchctl kickstart`, mai per fork, altrimenti il permesso microfono finisce attribuito al terminale. Su Windows processo staccato, senza handle ereditati, fuori dal job del chiamante quando possibile; la CLI ritenta la connessione con attesa crescente, per 20 secondi al massimo.
-  - Lo avviano `listen`, `devices list` e `models`, salvo `--no-start`; `status`, `stop` e `cancel` mai. Per ora solo su Windows.
+  - Lo avviano `listen`, `devices list` e `models`, salvo `--no-start`; `status`, `stop` e `cancel` mai.
+  - Su macOS avviano solo il lavoro installato: senza installazione exit 3 con il comando da eseguire. Con `LDICT_HOME` impostata exit 3, perché il daemon installato userebbe un'altra directory.
   - Se il daemon si chiude subito, exit 3 con il motivo, letto dal log, e il percorso del log.
   - Se più CLI lo avviano insieme ne resta uno solo, e lo usano tutte.
 - Permesso microfono: se lo stato è "non ancora deciso", `listen` esce con 5 e rimanda a `doctor`. Il prompt lo provoca il daemon su richiesta di `doctor`, mai la CLI.
 - Aggiornamento: lo script di build ferma il daemon, sostituisce i file per rename e lo riavvia. `service restart` passa da launchctl o dal PID, non dal protocollo, così funziona anche contro un daemon vecchio.
+- Arresto su macOS: la CLI chiede a launchd di mandare SIGTERM, aspetta la fine del processo per 5 secondi, poi SIGKILL. Il lavoro resta caricato.
 - Arresto su Windows: la CLI scrive sulla pipe una riga fissa, fuori dal protocollo e uguale in ogni versione, e aspetta la fine del processo per 5 secondi; poi lo termina. Il PID lo dà il sistema, che sa chi ha creato la pipe, non un file; prima di chiedere o terminare si verifica che sia un `ldictd.exe` di questo utente.
 
 ### Riservatezza e percorsi
@@ -124,7 +126,9 @@ ldict doctor
 ```
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
-- `service` funziona solo su Windows; altrove esce con 2 e su macOS rimanda a `scripts/macos/bundle.sh`. Ogni comando si può ripetere: `start` a daemon attivo e `stop` a daemon fermo danno exit 0. `install` registra il percorso di `ldictd.exe` accanto a `ldict.exe` e lo avvia se non è già attivo; `uninstall` lascia configurazione, modelli e log. Un arresto o una scrittura nel registro non riusciti danno 70.
+- `service`: ogni comando si può ripetere; `start` a daemon attivo e `stop` a daemon fermo danno exit 0. `install` registra il daemon accanto a `ldict` per l'avvio al login e lo avvia se non è già attivo; `uninstall` lo ferma e lascia programmi, configurazione, modelli e log. Un arresto o una registrazione non riusciti danno 70.
+  - Windows: `install` scrive il percorso di `ldictd.exe` nel registro.
+  - macOS: `install` scrive il LaunchAgent, e se è cambiato lo ricarica, riavviando il daemon. Fuori da un bundle `.app` esce con 2 e rimanda a `scripts/macos/bundle.sh install`. `start` e `restart` senza installazione danno 3. Con `LDICT_HOME` impostata tutti i comandi escono con 2.
 - `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude dopo N secondi di silenzio successivi al parlato.
 - `--language` vince su `language` in configurazione. Una lingua che il modello non supporta dà exit 6 senza scaricarlo dalla memoria; Parakeet la ignora. Il controllo si può fare solo a modello carico, quindi `ready` può precedere l'errore.
 - `--vocabulary` passa al modello i termini tecnici da preferire; si somma a `vocabulary` in configurazione, con i termini della riga di comando per primi. Al massimo 100 termini in tutto, di 50 caratteri, senza `<`, `>`, `[`, `]`, che nei modelli delimitano i token di controllo: altrimenti exit 2. Un modello che non lo supporta lo ignora e lo dice su stderr; quelli del catalogo lo supportano tutti.
