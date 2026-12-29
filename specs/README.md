@@ -28,6 +28,6 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 06 codec e socket Unix | Mac | 01 | integrata |
 | 07 named pipe Windows | PC-HOME | 01 | integrata |
 | 08 daemon e CLI | Mac | 04, 05, 06 | integrata |
-| 08b correzioni daemon | PC-HOME | 08 | in corso |
+| 08b correzioni daemon | PC-HOME | 08 | integrata |
 | 09 motore e VAD | Mac | 03, 08 | in corso |
 | 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; mancano le prove dell'utente |
