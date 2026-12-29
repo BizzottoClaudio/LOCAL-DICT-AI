@@ -103,6 +103,7 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 | Build: `failed to remove file` su `ldictd.exe` | Il daemon è in esecuzione: `ldict service stop` |
 | Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
 | Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log |
+| Exit 3, `cannot start …` con `os error 225` | Microsoft Defender ha bloccato `ldictd.exe`: i dettagli sono in Sicurezza di Windows, Cronologia protezione. È successo durante i test del servizio, con `Behavior:Win32/Persistence.A!ml`: i programmi non sono firmati e si registrano per l'avvio al login. Se consentirlo lo decide chi usa il PC |
 | Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `ldict service restart` |
 | `service stop`: `is not the daemon of this user` | Un altro programma risponde al posto del daemon e non viene toccato: il messaggio dice quale |
 | Exit 5 | Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso. Se il microfono scelto non esiste o il suo nome è ambiguo, il messaggio elenca quelli collegati |
@@ -113,7 +114,7 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 ## Sviluppo
 
 - Elenco dei microfoni dal sistema vero, senza aprirne: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored lists_the_devices --nocapture`.
-- I test del servizio scrivono in `HKCU\...\Run` un valore `ldict-test-…` e lo tolgono; il nome viene dalla variabile `LDICT_RUN_VALUE`, che serve solo a questo. Non toccano il servizio installato.
+- I test del servizio scrivono in `HKCU\...\Run` un valore `ldict-test-…` e lo tolgono; il nome viene dalla variabile `LDICT_RUN_VALUE`, che serve solo a questo. Non toccano il servizio installato. Ripetuti molte volte possono far intervenire Defender, che poi blocca `target\debug\ldictd.exe` e fa fallire anche gli altri test con `os error 225`.
 - Senza Vulkan: `--features ldictd/transcribe-cpp`, solo CPU. Senza motore, per i test: `--features ldictd/scripted`.
 - Modelli reali, con una propria registrazione in italiano, WAV mono a 16 kHz, e accanto un `.txt` con lo stesso nome e la trascrizione. Le ultime due parole fanno da keyword:
 
