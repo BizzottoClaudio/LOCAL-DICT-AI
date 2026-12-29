@@ -22,12 +22,14 @@ Dalla radice del repo, in Terminale:
 
    Atteso: `authorized`. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
 
-3. **Indicare il modello**, un file GGUF scaricato a mano (per esempio [Parakeet v3, Q8_0](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf), 740 MB), con il percorso assoluto. Se `config.toml` esiste già, modificare la riga `model` invece di eseguire il comando.
+3. **Scaricare il modello** (740 MB) e renderlo quello predefinito. Se il download si interrompe, lo stesso comando lo riprende. Non serve riavviare.
 
    ```sh
-   echo 'model = "/percorso/parakeet-tdt-0.6b-v3-Q8_0.gguf"' > ~/Library/Application\ Support/ldict/config.toml
-   scripts/macos/bundle.sh restart
+   ~/Applications/LDict.app/Contents/MacOS/ldict models pull parakeet-tdt-0.6b-v3
+   ~/Applications/LDict.app/Contents/MacOS/ldict models default parakeet-tdt-0.6b-v3
    ```
+
+   Gli altri modelli sono in `ldict models list`. Un GGUF scaricato a mano si indica con il percorso assoluto alla riga `model` di `~/Library/Application Support/ldict/config.toml`, seguita da `scripts/macos/bundle.sh restart`.
 
 4. **Dettare**, chiudendo con la keyword e una pausa.
 
@@ -58,7 +60,7 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 | Exit 3, daemon non in esecuzione | `bundle.sh restart`, poi i log in `~/Library/Logs/ldict/` |
 | Exit 5, accesso non ancora autorizzato | `bundle.sh authorize` |
 | Exit 5, accesso negato | Impostazioni di Sistema, Privacy e sicurezza, Microfono, LDict |
-| Exit 6 | Percorso del modello in `config.toml` |
+| Exit 6 | `ldict models list`: il modello predefinito, segnato con `*`, deve essere scaricato. Se è un percorso, controllarlo in `config.toml` |
 | Exit 8 | Microfono scollegato, riconfigurato o Mac sospeso durante la dettatura. Si riparte con un nuovo `listen` |
 | `listen` non sente nulla | Controllare il dispositivo di ingresso e il livello nelle impostazioni Suono |
 

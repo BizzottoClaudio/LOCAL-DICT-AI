@@ -47,11 +47,12 @@ Accompagna `PLAN.md`. Nasce dalla revisione avversaria del piano: ogni problema 
 - Lunghezza entro il tetto.
 - Risultato identico per qualunque spezzettamento dei blocchi in ingresso.
 
-**Macchina a stati** (sequenze casuali di listen, stop, cancel, disconnessione, segmento chiuso, decodifica riuscita o fallita, guasto della sorgente, timer, idle, caricamento riuscito o fallito, arresto)
+**Macchina a stati** (sequenze casuali di listen, stop, cancel, rimozione di un modello, disconnessione, segmento chiuso, decodifica riuscita o fallita, guasto della sorgente, timer, idle, caricamento riuscito o fallito, arresto)
 - Al più una sessione attiva.
 - Microfono aperto solo con sessione attiva.
 - Ogni `listen` riceve esattamente un esito terminale e nulla dopo.
 - Mai uno scaricamento del modello a sessione attiva.
+- Mai la cancellazione del file di un modello usato dalla sessione, né prima dello scaricamento se il modello è in memoria o in caricamento.
 - Si torna sempre a idle con i buffer liberati.
 
 **Codec del protocollo**
@@ -119,7 +120,8 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 - `autostarted_daemon_does_not_hold_caller_stdout`; `autostarted_daemon_survives_caller_exit` (Windows).
 - `listen_without_vad_model_reports_which_model`.
 - Scelta del microfono: `default_device_is_system_default_at_session_start`; `devices_list_marks_system_default`; `explicit_device_by_id_or_name_is_used`; `explicit_missing_device_exits_5`; `configured_missing_device_falls_back_to_system_default`; `ready_reports_device_in_use`.
-- `rm_loaded_model_unloads_first`; `concurrent_pull_same_id_single_writer`; `relative_model_path_resolved_by_cli`; `hash_mismatch_leaves_no_final_file`.
+- `rm_loaded_model_unloads_first`; `rm_during_session_is_busy`; `concurrent_pull_same_id_single_writer`; `relative_model_path_resolved_by_cli`; `hash_mismatch_leaves_no_final_file`.
+- `pull_does_not_block_a_session`; `shutdown_during_pull_is_prompt_and_resumable`; `interrupted_pull_is_resumed_by_the_next_one`; `client_that_does_not_read_does_not_hold_its_download`; `setting_the_model_changes_nothing_else`.
 - `protocol_version_mismatch_exit_3`; `restart_works_against_older_protocol`.
 - Snapshot dello schema JSON di ogni comando di interrogazione.
 

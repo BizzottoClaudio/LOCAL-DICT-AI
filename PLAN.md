@@ -117,7 +117,11 @@ ldict doctor
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
 - `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude dopo N secondi di silenzio successivi al parlato.
 - `--vocabulary` passa al modello i termini tecnici da preferire.
-- I comandi di interrogazione (`status`, `devices list`, `models list`, `doctor`, avanzamento di `pull`) accettano `--format json`.
+- I comandi di interrogazione (`status`, `devices list`, `models list`, `doctor`, avanzamento di `pull`) accettano `--format json`. Quello di `pull` è un oggetto per riga su stdout; in formato testo l'avanzamento va su stderr.
+- `--model` e `model` in configurazione: un valore uguale a un id del catalogo è un id, ogni altro valore è un percorso. Un modello non scaricato dà exit 6 con il comando `pull` da eseguire: nessun comando scarica da sé.
+- `models pull` riprende un download interrotto e verifica un modello già presente. Ctrl+C o la chiusura della connessione lo annullano; un client che non legge l'avanzamento no.
+- `models rm` toglie il modello dalla memoria, se serve, poi dal disco. È occupato se lo usa la sessione in corso o se è in corso un altro comando sullo stesso modello; se è in corso un caricamento, ne aspetta la fine.
+- `models default` accetta solo un modello scaricato, cambia la sola chiave `model` di `config.toml` e vale dalla sessione successiva, senza riavvio.
 - `status` mostra id, PID del client ed età della sessione in corso.
 - L'output è sempre UTF-8 senza BOM, qualunque sia la code page della console.
 
@@ -134,17 +138,17 @@ Eventi di `listen --format jsonl`:
 
 | Exit code | Significato | Testo su stdout |
 |---|---|---|
-| 0 | Sessione conclusa | Sì (vuoto solo se è stata detta soltanto la keyword) |
+| 0 | Sessione o comando conclusi | Sì (vuoto solo se è stata detta soltanto la keyword) |
 | 1 | Nessun testo: testo finale vuoto e stop non dovuto a keyword | No |
-| 2 | Uso errato | No |
+| 2 | Uso errato, id di modello sconosciuto, `config.toml` non valido | No |
 | 3 | Daemon irraggiungibile o in chiusura, o protocollo non allineato: non è partito nulla, si può ritentare | No |
-| 4 | Occupato | No |
+| 4 | Occupato: altra sessione in corso, modello in uso o altro comando sullo stesso modello | No |
 | 5 | Microfono negato, non ancora autorizzato o assente | No |
-| 6 | Modello non disponibile (non scaricato o non caricabile) | No |
+| 6 | Modello non disponibile (non scaricato o non caricabile) o download fallito | No |
 | 7 | Troncato alla durata massima | Sì, parziale |
 | 8 | Guasto audio a sessione aperta | Sì, parziale |
 | 9 | `stop` o `cancel` senza sessione corrispondente | No |
-| 70 | Errore interno, compreso il daemon che muore o si chiude a sessione aperta | Sì, parziale |
+| 70 | Errore interno, compreso il daemon che muore o si chiude a sessione aperta o durante un comando | Sì, parziale |
 | 130 | Annullato | No |
 
 ## Modelli
