@@ -114,7 +114,7 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 ## Sviluppo
 
 - Elenco dei microfoni dal sistema vero, senza aprirne: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored lists_the_devices --nocapture`.
-- I test del servizio scrivono in `HKCU\...\Run` un valore `ldict-test-…` e lo tolgono; il nome viene dalla variabile `LDICT_RUN_VALUE`, che serve solo a questo. Non toccano il servizio installato. Ripetuti molte volte possono far intervenire Defender, che poi blocca `target\debug\ldictd.exe` e fa fallire anche gli altri test con `os error 225`.
+- I test del servizio scrivono in `HKCU\...\Run` un valore `ldict-test-…` e lo tolgono; il nome viene dalla variabile `LDICT_RUN_VALUE`, che serve solo a questo. Non toccano il servizio installato. Sono esclusi di default e girano nella CI; per lanciarli: `cargo test -p ldictd --features ldictd/scripted --test blackbox service:: -- --ignored`. Sul proprio PC possono far intervenire Defender, che poi blocca `target\debug\ldictd.exe` e fa fallire anche gli altri test con `os error 225`.
 - Senza Vulkan: `--features ldictd/transcribe-cpp`, solo CPU. Senza motore, per i test: `--features ldictd/scripted`.
 - Modelli reali, con una propria registrazione in italiano, WAV mono a 16 kHz, e accanto un `.txt` con lo stesso nome e la trascrizione. Le ultime due parole fanno da keyword:
 

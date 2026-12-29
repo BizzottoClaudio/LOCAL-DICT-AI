@@ -3,6 +3,10 @@
 //! Every test has its own copy of the programs, its own data and its own value
 //! in the registry. The daemons are not children of the tests: a job makes sure
 //! that they end with them, however they end.
+//!
+//! They are ignored by default, and run by the CI. To an antivirus they look
+//! like what they imitate, unknown programs that install themselves: on the
+//! computer of a user that is an alarm to be decided by the user.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -235,6 +239,7 @@ fn child() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn autostart_from_cli_in_job() {
     for (kind, inside, survives) in [
         ("open job", "@[]", true),
@@ -259,6 +264,7 @@ fn autostart_from_cli_in_job() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn stdout_pipe_reaches_eof_after_autostart() {
     // Each command starts its own daemon, which is not a scripted one: it must
     // not be asked for a microphone that may exist.
@@ -282,6 +288,7 @@ fn stdout_pipe_reaches_eof_after_autostart() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn n_simultaneous_autostarts_one_daemon() {
     let installation = Installation::new();
     for round in 1..=5 {
@@ -303,6 +310,7 @@ fn n_simultaneous_autostarts_one_daemon() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn daemon_that_ends_at_once_exits_3_with_the_reason() {
     let installation = Installation::new();
     installation.home.configure("silense_ms = 700");
@@ -335,6 +343,7 @@ fn daemon_that_ends_at_once_exits_3_with_the_reason() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn only_some_commands_start_the_daemon() {
     let installation = Installation::new();
     for arguments in [
@@ -358,6 +367,7 @@ fn only_some_commands_start_the_daemon() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn start_stop_and_restart() {
     let installation = Installation::new();
     let service = |command| {
@@ -382,6 +392,7 @@ fn start_stop_and_restart() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn stop_ends_the_session_with_its_text() {
     let installation = Installation::new();
     let daemon = Daemon::start(&json!({
@@ -410,6 +421,7 @@ fn restart_a_hung_daemon(installation: &Installation, daemon: Process) {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn hung_daemon_is_terminated() {
     let installation = Installation::new();
     let daemon = installation.impostor("hung");
@@ -417,6 +429,7 @@ fn hung_daemon_is_terminated() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn hung_daemon_is_terminated_even_if_nobody_can_connect() {
     let installation = Installation::new();
     let daemon = installation.impostor("hung");
@@ -427,6 +440,7 @@ fn hung_daemon_is_terminated_even_if_nobody_can_connect() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn restart_works_against_older_protocol() {
     let installation = Installation::new();
     let daemon = installation.impostor("other version");
@@ -441,6 +455,7 @@ fn restart_works_against_older_protocol() {
 }
 
 #[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn install_can_be_repeated_and_uninstall_leaves_the_data() {
     let installation = Installation::new();
     let command = |directory: &Path| Some(format!("\"{}\\ldictd.exe\"", directory.display()));
