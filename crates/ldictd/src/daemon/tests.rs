@@ -375,8 +375,9 @@ fn idle_time_starts_when_a_load_without_a_session_ends() {
     let gate = Gate::new();
     let engine = ScriptedEngine::new([]).with_loads([LoadStep::succeed().after(&gate)]);
     let (daemon, _, _) = Running::dictating(engine, &[]);
-    let session = daemon.listen();
-    daemon.status();
+    let mut session = daemon.listen();
+    // Accepted: another connection could be served before it.
+    session.next().unwrap();
     daemon.cancel();
     assert_eq!(session.end().1, ExitCode::Cancelled);
     daemon.clock.advance(10 * HOUR);
