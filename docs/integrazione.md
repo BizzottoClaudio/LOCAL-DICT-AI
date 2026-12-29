@@ -194,3 +194,34 @@ C'è una sola dettatura alla volta per utente, fra tutte le applicazioni. Chi ar
 ```
 
 `checks` ha sempre tutte le voci, qui una sola: `versions`, `daemon`, `autostart`, `configuration`, `permission`, `microphone`, `model`, `gpu`, `paths`. `status` è `ok`, `warning` (si può dettare lo stesso), `problem` o `unknown`. `message` e `remedy` sono da mostrare all'utente, non da interpretare: possono cambiare.
+
+## Aggiornamenti
+
+LDict non si aggiorna da solo: un'applicazione può controllare e proporlo all'utente.
+
+```sh
+ldict update --check --format json
+```
+
+```json
+{"state":"available","installed":"0.2.0","latest":"0.3.0"}
+```
+
+`state` è `available` o `up_to_date`. Il controllo si collega a GitHub: conviene farlo di rado, per esempio una volta al giorno, e mai prima di una dettatura.
+
+`ldict update --format json` installa la nuova versione, dopo il consenso dell'utente. Scrive una riga per ogni avanzamento del download e infine il risultato:
+
+```json
+{"state":"downloading","bytes":1048576,"total_bytes":25165824}
+{"state":"updated","installed":"0.3.0","latest":"0.3.0"}
+```
+
+| Codice | Significato |
+|---|---|
+| 0 | Aggiornato, o già aggiornato |
+| 3 | macOS: il daemon non è installato |
+| 4 | È in corso una dettatura, o un altro aggiornamento: riprovare più tardi |
+| 6 | Release non raggiungibile o non utilizzabile: non è cambiato nulla |
+| 70 | La nuova versione non è partita ed è tornata quella di prima, o errore interno: mostrare stderr |
+
+[Come funziona](release.md).

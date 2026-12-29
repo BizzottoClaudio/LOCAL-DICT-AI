@@ -59,11 +59,33 @@ Per scrivere solo `ldict`: `ln -s ~/Applications/LDict.app/Contents/MacOS/ldict`
 - Il daemon fermato riparte al primo comando che ne ha bisogno, o al login: per impedirlo, `uninstall`.
 - Con `LDICT_HOME` impostata questi comandi rifiutano e nessun altro avvia il daemon: quello installato userebbe un'altra directory.
 
-Il resto lo fa lo script del repo:
+### Aggiornare
+
+Senza sorgenti né compilatore, dall'ultima [release](release.md):
+
+```sh
+ldict update --check   # dice soltanto se ce n'è una più recente
+ldict update
+```
+
+Il permesso del microfono resta. Se la nuova versione non parte, torna da sola quella di prima. Durante una dettatura rifiuta, con exit 4.
+
+Anche la prima installazione può partire da una release, senza Rust né CMake. Va scaricata con `curl`: macOS blocca i programmi non notarizzati scaricati dal browser. Poi si riprende dal passo 2 della prima dettatura.
+
+```sh
+cd "$(mktemp -d)"
+curl -fLO https://github.com/BizzottoClaudio/LOCAL-DICT-AI/releases/latest/download/ldict-macos-aarch64.zip
+unzip -q ldict-macos-aarch64.zip
+./bundle.sh install
+```
+
+### Script
+
+Il resto lo fa lo script del repo, o quello del pacchetto di una release:
 
 | Comando di `scripts/macos/bundle.sh` | Che cosa fa |
 |---|---|
-| `update` | Ricompila, sostituisce il bundle e riavvia il daemon. Interrompe un'eventuale dettatura in corso |
+| `update` | Ricompila, sostituisce il bundle e riavvia il daemon; se non risponde, rimette il bundle di prima. Interrompe un'eventuale dettatura in corso |
 | `restart` | Come `ldict service restart` |
 | `authorize` | Come `ldict doctor`: chiede il permesso, se macOS non l'ha ancora fatto |
 | `permission` | Come `ldict doctor`, senza chiedere il permesso |
@@ -78,6 +100,8 @@ Per primo `ldict doctor`.
 
 | Sintomo | Rimedio |
 |---|---|
+| `update`: `there is no release` | Non è ancora stata pubblicata una release |
+| `update`: `the new version does not start` | Il motivo è nello stesso messaggio. Se è `config.toml`, correggerlo e ripetere; la versione di prima è già tornata al suo posto |
 | Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
 | Exit 3, `the daemon is not installed` | Eseguire il comando indicato dal messaggio |
 | Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log. Senza motivo, vedere anche `launchd.log` nella stessa cartella |
@@ -102,7 +126,8 @@ Da fare sull'installazione vera; `ldict` è `~/Applications/LDict.app/Contents/M
 3. **Daemon ucciso.** `pkill -9 -x ldictd`, poi `ldict status`: exit 3. Poi `ldict listen --stop-keyword "fine dettatura"`: riparte da solo, con il permesso di LDict e nessuna richiesta a nome del terminale. Ripetere da un'altra applicazione.
 4. **Arresto.** `ldict service stop` durante una dettatura: `listen` stampa il testo dettato ed esce con 70.
 5. **Disinstallazione.** `ldict service uninstall`, uscire e rientrare: `ldict status` dà exit 3 e `ldict listen` dice come installare. `ldict service install` rimette tutto com'era.
-6. **Diagnosi.** `ldict doctor`: exit 0 e nessun `PROBLEM`, con il microfono e la GPU attesi. Ripetere con il daemon fermo (`ldict service stop`): `daemon` è `warning` e il daemon resta fermo.
+6. **Aggiornamento da una release.** `ldict update`, anche come primo comando dopo un login. Atteso: `updated to ldict …`, nessun avviso sul certificato, e una dettatura che funziona senza nuove richieste.
+7. **Diagnosi.** `ldict doctor`: exit 0 e nessun `PROBLEM`, con il microfono e la GPU attesi. Ripetere con il daemon fermo (`ldict service stop`): `daemon` è `warning` e il daemon resta fermo.
 
 ## Sviluppo
 

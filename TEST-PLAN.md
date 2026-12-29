@@ -132,6 +132,7 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 - `doctor`: `doctor_with_nothing_wrong_exits_0_and_opens_nothing`; `each_problem_has_its_remedy_and_the_exit_code_of_listen`; `problems_do_not_hide_each_other`; `doctor_compares_the_configuration_with_the_one_in_use`; `doctor_without_a_daemon_tells_the_rest_and_writes_nothing`; `doctor_ends_with_a_hung_daemon_and_tells_the_rest`; `doctor_with_a_daemon_of_another_version_tells_the_rest`; `doctor_ends_when_the_audio_system_does_not_answer`. Il vocabolario è configurato in tutti, e non deve comparire.
   - Con il registro o launchd veri, `#[ignore]` e in CI: `doctor_tells_what_starts_at_login_and_changes_nothing` (Windows); `doctor_changes_nothing`, `doctor_tells_what_is_wrong_with_the_installation` (macOS).
   - Permesso su macOS, con uno script al posto di TCC: `consent_during_doctor_restarts_the_daemon`; `refusal_during_doctor_exits_5_and_tells_where_to_change_it`; `doctor_interrupted_during_the_request_leaves_nothing`; `request_that_cannot_be_made_is_reported`; `doctor_for_a_program_never_asks`; `doctor_finds_a_daemon_older_than_the_permission`.
+- `update`, con un server locale: `check_compares_with_the_latest_release_and_changes_nothing`; `unusable_descriptions_of_a_release_exit_6`; `releases_come_from_no_other_computer`; `unusable_packages_change_nothing` e `update_does_not_end_a_dictation` (Windows). Con la sostituzione vera, `#[ignore]` e in CI: `update_replaces_the_programs_and_restarts_the_daemon`, `update_that_does_not_start_goes_back` (Windows); `update_replaces_the_bundle_and_goes_back_if_it_does_not_start`, che controlla anche che la firma resti la stessa (macOS).
 - `guardian_removes_only_the_jobs_of_its_test` (macOS): la pulizia dei test del servizio non deve mai chiamare `launchctl bootout` senza il nome di un lavoro, perché chiuderebbe la sessione dell'utente.
 - `protocol_version_mismatch_exit_3`; `restart_works_against_older_protocol`.
 - Snapshot dello schema JSON di ogni comando di interrogazione.
@@ -189,7 +190,8 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 6. Windows: interruttore privacy del microfono disattivato; Smart App Control con binari non firmati; GPU scelta mostrata da `doctor`.
 7. Aggiornamento dei binari con il daemon in esecuzione.
 8. Windows, `scripts/windows/build.ps1` con `LDICT_HOME` e `-Destination` temporanei, senza toccare il registro: `install` due volte, con il daemon di un'altra cartella in esecuzione; `update` con un `ldictd.exe` che non parte e con un `config.toml` sbagliato, poi `rollback`; `update` e `uninstall` con una dettatura in corso; alla fine restano solo i dati.
-9. Esempi di `docs/integrazione.md` eseguiti contro il daemon a copione.
+9. `ldict update` da una release vera, sui due sistemi; su macOS il permesso del microfono deve restare.
+10. Esempi di `docs/integrazione.md` eseguiti contro il daemon a copione.
 
 ## Dove gira cosa
 
@@ -212,4 +214,4 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 | M2 | Ciclo di vita dei modelli, proprietà del download, selezione GPU | Livello 3 sui quattro modelli, su CPU e GPU |
 | M3 | Avvio automatico, versione di protocollo, schema JSON dei comandi | Voci 2, 3, 6, 7 della checklist |
 | M4 | Idle unload con orologio finto, `--silence-timeout`, `--cancel-on-stdin-eof` | CI verde; livello 3 ripetuto |
-| M5 | Voci 8 e 9 della checklist | Checklist completa sui binari consegnati |
+| M5 | Voci da 8 a 10 della checklist | Checklist completa sui binari consegnati |
