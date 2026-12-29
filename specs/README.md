@@ -31,4 +31,4 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 08b correzioni daemon | PC-HOME | 08 | integrata |
 | 09 motore e VAD | Mac | 03, 08 | integrata |
 | 10 microfono e bundle macOS | Mac | 02, 03, 08 | integrata; mancano le prove dell'utente |
-| 11 catalogo e download | PC-HOME | 03 | in corso |
+| 11 catalogo e download | PC-HOME | 03 | integrata |
