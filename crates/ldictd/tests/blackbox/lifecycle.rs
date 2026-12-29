@@ -114,11 +114,7 @@ fn configuration_reaches_the_session() {
     );
     daemon.home.run(&["listen"]).assert(7, "one\n");
     // 1 s of speech and 400 ms of silence.
-    let observed = daemon.observed();
-    assert!(
-        observed.contains(&"decode en 22400".to_owned()),
-        "{observed:?}"
-    );
+    daemon.wait("decode en 22400", 1);
 }
 
 #[test]
@@ -143,6 +139,7 @@ fn model_option_wins_over_the_configuration() {
         .cli(&["listen", "--stop-keyword=fine", "--model=a.gguf"]);
     listen.current_dir(daemon.home.path());
     Process::spawn(&mut listen).finish().assert(0, "");
+    daemon.wait("load ", 1);
     // On macOS the temporary directory is behind a symlink.
     let observed = daemon.observed();
     let load = observed.iter().find_map(|line| line.strip_prefix("load "));

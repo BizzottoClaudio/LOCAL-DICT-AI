@@ -127,6 +127,7 @@ fn engine_error_or_panic_keeps_the_previous_segments() {
         // The broken model is replaced.
         let next = daemon.home.run(&["listen", "--stop-keyword", "fine"]);
         next.assert(0, "Ancora.\n");
+        daemon.wait("load ", 2);
         assert_eq!((daemon.count("unload"), daemon.count("load ")), (1, 2));
         daemon.assert_reusable();
     }

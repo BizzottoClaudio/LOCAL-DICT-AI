@@ -421,7 +421,9 @@ impl Daemon {
         self.process.stdout.wait_lines(prefix, count);
     }
 
-    /// What the daemon has reported so far.
+    /// What the daemon has reported so far. The latest lines may still be on
+    /// their way, even after a client has seen their effects: to look for a line
+    /// that must be there, [`wait`](Self::wait) for it first.
     pub fn observed(&self) -> Vec<String> {
         self.process
             .stdout

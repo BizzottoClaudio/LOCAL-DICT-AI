@@ -64,6 +64,7 @@ fn exactly_one_wins(daemon: &Daemon) {
         let mut codes: Vec<_> = finished.iter().map(|f| f.code.unwrap()).collect();
         codes.sort_unstable();
         assert_eq!(codes, [4, 4, 4, 4, 4, 4, 4, 130], "{finished:?}");
+        daemon.wait("opened", iteration);
         assert_eq!(daemon.count("opened"), iteration);
     }
 }
@@ -84,6 +85,7 @@ fn n_simultaneous_listens_exactly_one_ready_rest_busy_with_load_held() {
     // The same load serves all the sessions: it never completes.
     exactly_one_wins(&daemon);
     assert_eq!(daemon.home.status().model, ModelState::Loading);
+    daemon.wait("load ", 1);
     assert_eq!(daemon.count("load "), 1);
     daemon.open("load");
     daemon.assert_reusable();
@@ -112,6 +114,7 @@ fn n_simultaneous_listens_exactly_one_ready_rest_busy_and_winner_disconnects() {
         sessions += won;
     }
     daemon.home.wait_idle();
+    daemon.wait("opened", sessions);
     assert_eq!(daemon.count("opened"), sessions);
     daemon.assert_reusable();
 }
@@ -228,7 +231,7 @@ fn speech_during_model_load_is_transcribed() {
     assert_eq!(finished.code, Some(0));
     assert_eq!(finished.events().pop().unwrap()["text"], "Detto subito.");
     // From the first sample: 1 s of speech and 600 ms of silence.
-    assert!(daemon.observed().contains(&"decode it 25600".to_owned()));
+    daemon.wait("decode it 25600", 1);
 }
 
 #[test]
@@ -496,6 +499,7 @@ fn clock_jump_forward_unloads_an_idle_model_and_does_not_touch_a_session() {
     assert_eq!(daemon.home.status().model, ModelState::Unloaded);
     // And it is loaded again by the next session.
     daemon.home.run(&keyword).assert(0, "");
+    daemon.wait("load ", 2);
     assert_eq!(daemon.count("load "), 2);
     let expected = format!("load {MODEL}");
     assert!(daemon.observed().contains(&expected));
