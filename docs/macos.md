@@ -2,7 +2,7 @@
 
 Il daemon gira dentro `~/Applications/LDict.app`, avviato da launchd al login. Solo così il permesso del microfono appartiene a LDict e non al terminale. Il bundle è firmato con un certificato creato sul posto, che resta lo stesso fra una build e l'altra: da lui dipende che macOS riconosca LDict dopo un aggiornamento.
 
-Servono macOS 14.2 o successivo, le Command Line Tools e Rust. Niente `sudo`.
+Servono macOS 14.2 o successivo, le Command Line Tools, Rust e CMake (`brew install cmake`). Niente `sudo`.
 
 ## Prima dettatura
 
