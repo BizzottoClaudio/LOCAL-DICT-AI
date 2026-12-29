@@ -98,3 +98,20 @@ CARGO_TARGET_DIR=$SPIKE_DATA/target-metal cargo build --release --locked --featu
 bash scripts/measure.sh metal bench parakeet   # bench, idle, cancel, cycles
 python3 scripts/summarize.py $SPIKE_DATA/results
 ```
+
+## Prova da un capo all'altro
+
+`ldictd` e `ldict` veri, motore e VAD veri, audio da un WAV generato al momento con la voce Alice di macOS. Prova ogni GGUF della cartella e stampa tempi e trascrizioni:
+
+```sh
+LDICT_REAL_MODELS=~/ldict-spike/models cargo test --workspace \
+  --features ldictd/scripted,ldictd/metal --test blackbox real_models
+```
+
+Senza la variabile i test scrivono `SKIPPED`. A mano, con un proprio WAV mono a 16 kHz, compilando `ldict` e `ldictd` con le stesse feature:
+
+```sh
+export LDICT_HOME=/tmp/ldict-prova
+target/debug/ldictd --wav dettatura.wav &     # solo con la feature scripted
+target/debug/ldict listen --stop-keyword "fine dettatura" --model <percorso assoluto>.gguf
+```
