@@ -15,34 +15,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    name: Linux
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Without arguments it installs what rust-toolchain.toml asks for.
-      - &toolchain
-        run: rustup toolchain install
-      - run: cargo fmt --all --check
-      - &clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The daemon as it is really built, without the scripted mode.
-      - &test-plain
-        run: cargo test --package ldictd --locked
-      - &clippy-scripted
-        run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted -- -D warnings
-      - &test
-        run: cargo test --workspace --locked --features ldictd/scripted
-
-  # The repository is private and these minutes cost more, so they run only on
-  # main and on request: `gh workflow run ci.yml --ref <branch>`.
   desktop:
     name: ${{ matrix.name }}
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -54,16 +28,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - *checkout
-      - *toolchain
-      - *clippy
-      - *test-plain
-      - *clippy-scripted
-      - *test
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Without arguments it installs what rust-toolchain.toml asks for.
+      - &toolchain
+        run: rustup toolchain install
+      - if: runner.os == 'macOS'
+        run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The daemon as it is really built, without the scripted mode.
+      - run: cargo test --package ldictd --locked
+      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted -- -D warnings
+      - run: cargo test --workspace --locked --features ldictd/scripted
       # They write to the registry, so they are not run unless asked.
       - if: runner.os == 'Windows'
         run: "cargo test --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored"
-      # The real microphone. It is not on Linux because it would need ALSA.
+      # The real microphone.
       - run: cargo clippy --workspace --all-targets --locked --features ldictd/microphone,ldict-engine/fake-microphone -- -D warnings
       - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone
       # Says that it was skipped if the runner has no microphone.

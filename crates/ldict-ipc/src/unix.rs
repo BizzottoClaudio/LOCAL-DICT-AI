@@ -179,8 +179,7 @@ impl UnixTransport {
     ///
     /// macOS refuses connections also when the queue is full; there `fcntl`
     /// sees the lock of the daemon, without taking one that a starting daemon
-    /// could trip over. Linux refuses only if nobody is listening, and there
-    /// the two kinds of lock ignore each other: the answer is always no.
+    /// could trip over.
     fn is_locked(&self) -> io::Result<bool> {
         let lock = match self.open_lock(&mut OpenOptions::new()) {
             Ok(lock) => lock,
@@ -330,10 +329,7 @@ fn current_user() -> u32 {
 
 /// The user at the other end, as it was when the connection was made.
 fn peer_user(stream: &UnixStream) -> io::Result<u32> {
-    #[cfg(target_os = "linux")]
-    return Ok(net::sockopt::socket_peercred(stream)?.uid.as_raw());
-    #[cfg(not(target_os = "linux"))]
-    return Ok(nix::unistd::getpeereid(stream)?.0.as_raw());
+    Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
 }
 
 /// Device and inode of a file, without following symlinks.
@@ -342,13 +338,11 @@ fn file_id(path: &Path) -> io::Result<(u64, u64)> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
-/// A stream socket not inherited by child processes and, where it is a
-/// property of the socket, without SIGPIPE. Accepted sockets inherit the
-/// latter.
+/// A stream socket not inherited by child processes and without SIGPIPE.
+/// Accepted sockets inherit the latter.
 fn new_socket() -> io::Result<rustix::fd::OwnedFd> {
     let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
     fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
-    #[cfg(target_vendor = "apple")]
     net::sockopt::set_socket_nosigpipe(&socket, true)?;
     Ok(socket)
 }
@@ -439,7 +433,7 @@ impl Read for SocketReader {
             return Ok(0);
         }
         loop {
-            // Linux would still return what had arrived before the close.
+            // Not even what had arrived before the close.
             if closed.load(Ordering::SeqCst) {
                 return Ok(0);
             }
@@ -449,7 +443,6 @@ impl Read for SocketReader {
                         wait(stream, PollFlags::IN, Duration::MAX)?;
                     }
                     ErrorKind::Interrupted => {}
-                    // On Linux, the peer closed without reading everything.
                     ErrorKind::ConnectionReset => return Ok(0),
                     _ => return Err(error),
                 },
@@ -466,12 +459,6 @@ struct SocketWriter {
 
 impl Write for SocketWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // On Apple systems it is an option of the socket.
-        #[cfg(target_vendor = "apple")]
-        const FLAGS: SendFlags = SendFlags::empty();
-        #[cfg(not(target_vendor = "apple"))]
-        const FLAGS: SendFlags = SendFlags::NOSIGNAL;
-
         if bytes.is_empty() {
             return Ok(0);
         }
@@ -494,7 +481,7 @@ impl Write for SocketWriter {
                 }
                 continue;
             }
-            match net::send(stream, bytes, FLAGS) {
+            match net::send(stream, bytes, SendFlags::empty()) {
                 Err(Errno::AGAIN | Errno::INTR) => {}
                 Err(Errno::PIPE | Errno::CONNRESET | Errno::NOTCONN) => {
                     return Err(ErrorKind::BrokenPipe.into());

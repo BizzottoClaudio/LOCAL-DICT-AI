@@ -10,7 +10,7 @@ Ogni spec è un'unità assegnata a un solo agente. `PLAN.md` e `TEST-PLAN.md` re
 4. Prima di consegnare: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 5. L'orchestratore rivede, integra in `main` e fa push.
 
-Per la CI: `GH_TOKEN=$(gh auth token -u BizzottoClaudio) gh …`, senza cambiare l'account attivo. macOS e Windows si lanciano a richiesta con `gh workflow run ci.yml --ref <branch>`.
+Per la CI: `GH_TOKEN=$(gh auth token -u BizzottoClaudio) gh …`, senza cambiare l'account attivo. macOS e Windows girano a ogni push; motore reale e build Vulkan a richiesta, con `gh workflow run ci.yml --ref <branch>`.
 
 Il resoconto finale contiene: branch e SHA, comandi di verifica con esito, deviazioni dal piano, che cosa non è stato verificato.
 

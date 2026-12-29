@@ -6,6 +6,7 @@ Piano derivato da `REQUIREMENTS.md`. È passato per un confronto fra due agenti 
 
 - Uso solo sulle proprie macchine, senza account Apple Developer a pagamento: niente notarizzazione, niente installer.
 - Macchine: Mac Apple Silicon (M4 Pro) e PC-HOME, Windows x64 con CPU AMD e GPU NVIDIA RTX 5070. Windows ARM64 è fuori ambito.
+- Linux non è supportato né testato: la compilazione si ferma con un errore. Un porting è possibile in futuro.
 - La keyword ferma l'ascolto solo quando chiude la frase (detta e seguita da una pausa).
 - Dettatura in italiano con termini tecnici inglesi.
 - Uso: interazioni vocali dentro le applicazioni. Un ascolto dura tipicamente 15–20 secondi e al più qualche minuto. Le dettature più lunghe non sono un obiettivo.

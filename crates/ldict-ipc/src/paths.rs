@@ -56,7 +56,6 @@ impl Paths {
     /// # Errors
     ///
     /// [`PathsError`] if a variable is missing or not an absolute path.
-    /// Systems other than macOS and Windows require `LDICT_HOME`.
     pub fn resolve(variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, PathsError> {
         let directory = |name: &'static str| {
             variable(name)
@@ -65,7 +64,7 @@ impl Paths {
                 .ok_or(PathsError { variable: name })
         };
 
-        if variable(HOME_VARIABLE).is_some() || !cfg!(any(target_os = "macos", windows)) {
+        if variable(HOME_VARIABLE).is_some() {
             let home = directory(HOME_VARIABLE)?;
             return Ok(Self {
                 config: home.join("config.toml"),
@@ -159,10 +158,8 @@ mod tests {
     fn missing_variables_are_named() {
         let expected = if cfg!(windows) {
             "LOCALAPPDATA"
-        } else if cfg!(target_os = "macos") {
-            "HOME"
         } else {
-            HOME_VARIABLE
+            "HOME"
         };
         assert_eq!(
             Paths::resolve(|_| None),

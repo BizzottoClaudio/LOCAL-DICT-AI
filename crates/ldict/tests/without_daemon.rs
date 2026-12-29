@@ -134,10 +134,8 @@ fn service_is_only_for_windows() {
     for command in ["install", "uninstall", "start", "stop", "restart"] {
         let output = ldict(home.path(), &["service", command]);
         assert_output(&output, 2, "");
-        if cfg!(target_os = "macos") {
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(stderr.contains("scripts/macos/bundle.sh"), "{stderr}");
-        }
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("scripts/macos/bundle.sh"), "{stderr}");
     }
 }
 

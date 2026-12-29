@@ -20,13 +20,8 @@ pub fn run(command: ServiceCommand) -> ExitCode {
 
 #[cfg(not(windows))]
 pub fn run(_command: ServiceCommand) -> ExitCode {
-    let message = if cfg!(target_os = "macos") {
-        "`service` is not available on macOS yet: use scripts/macos/bundle.sh"
-    } else {
-        "`service` is not available on this system"
-    };
     fail(&crate::link::Failure {
         error_kind: ldict_proto::ErrorKind::Usage,
-        message: message.into(),
+        message: "`service` is not available on macOS yet: use scripts/macos/bundle.sh".into(),
     })
 }

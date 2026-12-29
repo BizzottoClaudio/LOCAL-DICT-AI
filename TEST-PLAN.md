@@ -24,7 +24,7 @@ Accompagna `PLAN.md`. Nasce dalla revisione avversaria del piano: ogni problema 
 | `ServiceManager` e `PermissionProbe` dietro trait | Logica di servizio e permessi senza launchd né registro |
 | Daemon avviabile in primo piano con socket, motore e sorgente scelti da riga di comando | Test a scatola nera sui binari veri |
 
-## Livello 1: moduli puri (Linux, macOS, Windows; a ogni push)
+## Livello 1: moduli puri (macOS e Windows; a ogni push)
 
 ### Test per proprietà
 
@@ -169,7 +169,7 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 
 - `cargo-mutants` solo su normalizzatore, matcher, segmentatore e macchina a stati.
 - Criterio: zero mutanti non catturati, salvo una lista di esclusioni in cui ognuna ha un motivo scritto. Guardia numerica: almeno il 90% dei mutanti validi catturati.
-- Cadenza: a fine milestone e settimanale, su runner Linux.
+- Cadenza: a fine milestone e settimanale.
 
 ## Checklist manuale
 
@@ -185,14 +185,13 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 
 | Dove | Cosa |
 |---|---|
-| Linux ospitato, a ogni push | fmt, clippy, livello 1 |
-| macOS ARM e Windows x64 ospitati, a ogni push | Livello 1 e livello 2 |
+| macOS ARM e Windows x64 ospitati, a ogni push | clippy, livello 1 e livello 2; fmt su macOS |
 | Ospitati, settimanale o a richiesta | Build Vulkan pulita, mutation testing, proprietà con molti casi |
 | Solo macchine dell'utente | Livello 3 e checklist manuale |
 
-- Il repo può essere pubblico: in quel caso i runner ospitati standard sono gratuiti (dalla documentazione GitHub citata dal revisore, non ricontrollata).
+- Il repo è pubblico: i runner ospitati standard sono gratuiti (dalla documentazione GitHub citata dal revisore, non ricontrollata).
 - Le macchine dell'utente sono il Mac di sviluppo (M4 Pro) e PC-HOME, raggiungibile da T3 Code. Su entrambe girano anche i livelli 1 e 2 durante lo sviluppo, senza aspettare la CI.
-- Con il repo pubblico il corpus vocale e i GGUF restano fuori dal repo, in una directory indicata da variabile d'ambiente.
+- Il corpus vocale e i GGUF restano fuori dal repo, in una directory indicata da variabile d'ambiente.
 
 ## Criteri di uscita per milestone
 

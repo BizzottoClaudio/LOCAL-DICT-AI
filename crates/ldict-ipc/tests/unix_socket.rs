@@ -389,12 +389,8 @@ fn directory_that_is_not_a_real_one_is_refused() {
 
 #[test]
 fn directory_of_another_user_is_refused() {
-    // A directory called `run` that belongs to root on every system.
-    let data = Path::new(if cfg!(target_os = "macos") {
-        "/private/var"
-    } else {
-        "/"
-    });
+    // It has a directory called `run` that belongs to root.
+    let data = Path::new("/private/var");
     if rustix::process::geteuid().is_root() {
         return;
     }
@@ -458,7 +454,6 @@ fn lock_that_is_not_a_regular_file_is_refused_without_blocking() {
 
 /// macOS allows hard links to the files of others, which stay theirs.
 #[test]
-#[cfg(target_os = "macos")]
 fn files_of_another_user_are_refused() {
     if rustix::process::geteuid().is_root() {
         return;
@@ -545,17 +540,11 @@ fn connect_fails_at_once_without_a_daemon() {
 /// The daemon of another user is played by a service of the system.
 #[test]
 fn daemon_of_another_user_is_refused() {
-    let services = [
-        "/private/var/run/mDNSResponder",
-        "/run/systemd/journal/stdout",
-        "/run/dbus/system_bus_socket",
-    ];
-    let service = services.iter().find(|path| Path::new(path).exists());
-    let Some(service) = service.filter(|_| !rustix::process::geteuid().is_root()) else {
-        // A container without services, or nobody is another user.
-        assert!(!cfg!(target_os = "macos") || rustix::process::geteuid().is_root());
+    let service = "/private/var/run/mDNSResponder";
+    if rustix::process::geteuid().is_root() {
         return;
-    };
+    }
+    assert!(Path::new(service).exists());
     let (home, transport) = home();
     fs::create_dir(directory(home.path())).unwrap();
     symlink(service, socket(home.path())).unwrap();

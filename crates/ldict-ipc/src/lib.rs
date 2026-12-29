@@ -13,6 +13,9 @@
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
+#[cfg(not(any(target_os = "macos", windows)))]
+compile_error!("only macOS and Windows are supported");
+
 pub mod memory;
 pub mod paths;
 #[cfg(unix)]

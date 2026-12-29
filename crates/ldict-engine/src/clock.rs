@@ -130,13 +130,10 @@ impl Timers {
 fn system_now() -> Duration {
     use rustix::time::{ClockId, clock_gettime};
 
-    // The monotonic clock counts the suspensions on Apple systems only.
-    #[cfg(target_os = "linux")]
-    const CLOCK: ClockId = ClockId::Boottime;
-    #[cfg(not(target_os = "linux"))]
-    const CLOCK: ClockId = ClockId::Monotonic;
-
-    clock_gettime(CLOCK).try_into().unwrap_or_default()
+    // On macOS the monotonic clock counts the suspensions.
+    clock_gettime(ClockId::Monotonic)
+        .try_into()
+        .unwrap_or_default()
 }
 
 /// Time since the first call. On Windows `Instant` counts the suspensions.
