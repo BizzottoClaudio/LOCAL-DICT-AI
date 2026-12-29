@@ -35,6 +35,15 @@ static CONTAINER: LazyLock<Job> = LazyLock::new(|| {
     job
 });
 
+/// The processes of a job. The system may still list some that have ended.
+fn running_in(job: &Job) -> Vec<SystemProcess> {
+    let ids = job.query_process_id_list().unwrap();
+    ids.into_iter()
+        .filter_map(|id| SystemProcess::open(u32::try_from(id).unwrap()).ok())
+        .filter(|process| process.exit_code().is_none())
+        .collect()
+}
+
 /// The programs in their own directory, with a private `LDICT_HOME`.
 struct Installation {
     directory: TempDir,
@@ -97,18 +106,13 @@ impl Installation {
 
     /// The daemons running from the directory of this installation.
     fn daemons(&self) -> Vec<SystemProcess> {
-        CONTAINER
-            .query_process_id_list()
-            .unwrap()
+        running_in(&CONTAINER)
             .into_iter()
-            // It may have ended in the meantime.
-            .filter_map(|id| SystemProcess::open(u32::try_from(id).unwrap()).ok())
             .filter(|process| {
                 process.program().is_ok_and(|program| {
                     program.starts_with(self.directory.path()) && program.ends_with("ldictd.exe")
                 })
             })
-            .filter(|process| process.exit_code().is_none())
             .collect()
     }
 
@@ -219,23 +223,31 @@ fn child() {
             job.assign_current_process().unwrap();
             let output = Command::new(cli).args(["models", "list"]).output().unwrap();
             assert!(output.status.success(), "{output:?}");
-            println!("\n@{}", job.query_process_id_list().unwrap().len());
+            let names: Vec<_> = running_in(&job)
+                .iter()
+                .filter(|process| process.id() != std::process::id())
+                .map(|process| process.program().unwrap())
+                .map(|program| program.file_name().unwrap().to_str().unwrap().to_owned())
+                .collect();
+            println!("\n@{names:?}");
         }
     }
 }
 
 #[test]
 fn autostart_from_cli_in_job() {
-    for (kind, inside, survives) in [("open job", 1, true), ("closed job", 2, false)] {
+    for (kind, inside, survives) in [
+        ("open job", "@[]", true),
+        ("closed job", "@[\"ldictd.exe\"]", false),
+    ] {
         let installation = Installation::new();
         let cli = installation.directory.path().join("ldict.exe");
         let role = format!("{kind}:{}", cli.display());
         let program = std::env::current_exe().unwrap();
         let caller = Process::spawn(&mut installation.as_child(&program, &role)).finish();
         assert_eq!(caller.code, Some(0), "{caller:?}");
-        // The caller, and the daemon if it could not leave.
-        let expected = format!("@{inside}\n");
-        assert!(caller.stdout.contains(&expected), "{kind}: {caller:?}");
+        // What is left in the job of the caller, besides itself.
+        assert!(caller.stdout.contains(inside), "{kind}: {caller:?}");
         assert_eq!(installation.listened(), 1);
         if survives {
             assert_eq!(installation.daemons().len(), 1);
