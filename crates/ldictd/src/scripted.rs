@@ -11,6 +11,9 @@
 //!   of stdin asks for a shutdown, so a test that dies does not leave daemons
 //!   behind.
 //!
+//! With `models` in the script, `models pull` downloads a small file from a
+//! server of the test. The address cannot be changed in any other way.
+//!
 //! `ldictd --wav <file>` replaces only the microphone, with a mono 16 kHz WAV
 //! that plays from the start at every session, followed by two seconds of
 //! silence, and then stays mute. It obeys the end of stdin and reports
@@ -37,6 +40,7 @@ use ldict_engine::{
     AudioFault, AudioSink, AudioSource, CancelToken, Capture, DecodeOptions, Engine, LoadError,
     Model, OpenError, TranscribeError, Vad, VadError,
 };
+use ldict_models::{CATALOG, Store};
 use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
 use serde::Deserialize;
 
@@ -60,6 +64,33 @@ struct Script {
     /// One for each decoded segment; those not listed fail.
     #[serde(default)]
     decodes: Vec<Decode>,
+    models: Option<Models>,
+}
+
+/// Where the models are downloaded from. All those of the catalog keep their
+/// names and get this size and hash.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Models {
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+impl Models {
+    fn replace(self, store: Store) -> Store {
+        // The catalog is a constant for everybody else.
+        let sha256: &'static str = self.sha256.leak();
+        let catalog: Vec<_> = CATALOG
+            .iter()
+            .map(|model| ldict_models::Model {
+                size: self.size,
+                sha256,
+                ..model.clone()
+            })
+            .collect();
+        store.with_base_url(&self.url).with_catalog(catalog.leak())
+    }
 }
 
 #[derive(Deserialize)]
@@ -127,10 +158,11 @@ enum Outcome {
 /// of them; otherwise the daemon is a normal one, with the `real` backends.
 pub fn load<E: Error + 'static>(
     arguments: &mut dyn Iterator<Item = OsString>,
-    real: impl FnOnce() -> Result<Backends, E>,
+    models: Store,
+    real: impl FnOnce(Store) -> Result<Backends, E>,
 ) -> Result<(Backends, Duration, Option<Console>), Box<dyn Error>> {
     match arguments.next() {
-        None => return Ok((real()?, WRITE_TIMEOUT, None)),
+        None => return Ok((real(models)?, WRITE_TIMEOUT, None)),
         Some(argument) if argument == "--script" => {}
         Some(argument) if argument == "--wav" => {
             let file = arguments.next().ok_or("--wav needs a file")?;
@@ -140,7 +172,7 @@ pub fn load<E: Error + 'static>(
                     SourceStep::Samples(samples),
                     SourceStep::Silence(2 * SAMPLE_RATE_HZ as usize),
                 ])),
-                ..real()?
+                ..real(models)?
             };
             return Ok((backends, WRITE_TIMEOUT, Some(Console::default())));
         }
@@ -181,6 +213,10 @@ pub fn load<E: Error + 'static>(
             .with_loads(script.loads.into_iter().map(|step| step.build(&mut gates))),
         )),
         clock: clock.clone(),
+        models: match script.models {
+            Some(scripted) => scripted.replace(models),
+            None => models,
+        },
     };
     Ok((backends, write_timeout, Some(Console { gates, clock })))
 }

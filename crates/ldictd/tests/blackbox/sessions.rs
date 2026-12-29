@@ -372,19 +372,19 @@ fn stdout_closed_by_consumer_is_silent_cancel() {
 
 /// Ways to interrupt a process: the arguments for [`interrupt`].
 #[cfg(unix)]
-const INTERRUPTIONS: &[&str] = &["-INT", "-TERM"];
+pub const INTERRUPTIONS: &[&str] = &["-INT", "-TERM"];
 /// The CLI treats Ctrl+C in the same way, but if whoever started the test
 /// ignores it, so do all the processes started from there.
 #[cfg(windows)]
-const INTERRUPTIONS: &[&str] = &["Ctrl+Break"];
+pub const INTERRUPTIONS: &[&str] = &["Ctrl+Break"];
 
 #[cfg(unix)]
-use crate::lifecycle::signal as interrupt;
+pub use crate::lifecycle::signal as interrupt;
 
 /// Presses these keys in the console of a process, which must not be the one
 /// of the test. PowerShell makes the system calls, which would be unsafe here.
 #[cfg(windows)]
-fn interrupt(keys: &str, process: u32) {
+pub fn interrupt(keys: &str, process: u32) {
     const SCRIPT: &str = r#"
         Add-Type -TypeDefinition '
             using System.Runtime.InteropServices;
@@ -417,11 +417,15 @@ fn interrupt(keys: &str, process: u32) {
     assert_eq!(finished.code, Some(0), "{finished:?}");
 }
 
-/// Invisible.
-#[cfg(windows)]
-fn in_its_own_console(command: &mut std::process::Command) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+/// Invisible. Elsewhere there is no need for it.
+pub fn in_its_own_console(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[test]
@@ -432,7 +436,6 @@ fn ctrl_c_cancels_and_exits_130() {
     }));
     for interruption in INTERRUPTIONS {
         let mut listen = daemon.home.cli(&["listen", "--format", "jsonl"]);
-        #[cfg(windows)]
         in_its_own_console(&mut listen);
         let listen = Process::spawn(&mut listen);
         listen.event("ready");

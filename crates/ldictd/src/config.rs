@@ -1,7 +1,7 @@
 //! The configuration file.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use serde::Deserialize;
 /// The contents of `config.toml`. Every key is optional.
 ///
 /// ```toml
-/// model = "/path/to/model.gguf"
+/// model = "parakeet-tdt-0.6b-v3"
 /// language = "it"
 /// silence_ms = 600
 /// max_duration_s = 300
@@ -22,8 +22,9 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Absolute path of the GGUF file of the sessions that do not choose one.
-    pub model: Option<PathBuf>,
+    /// Model of the sessions that do not choose one: its id in the catalog, or
+    /// the absolute path of a GGUF file.
+    pub model: Option<String>,
     /// ISO 639 code of the spoken language.
     pub language: String,
     /// Silence that closes a segment. Without a value, the default of the
@@ -59,11 +60,9 @@ impl Config {
     ///
     /// If the file cannot be read, or anything in it is not valid.
     pub fn load(file: &Path) -> Result<Self, ConfigError> {
-        let text = match fs::read_to_string(file) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            text => text.map_err(|error| error.to_string()),
-        };
-        text.and_then(|text| Self::parse(&text))
+        read(file)
+            .map_err(|error| error.to_string())
+            .and_then(|text| Self::parse(&text))
             .map_err(|problem| ConfigError {
                 file: file.into(),
                 problem,
@@ -73,11 +72,11 @@ impl Config {
     fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         if let Some(model) = &config.model
-            && !model.is_absolute()
+            && ldict_models::find(model).is_none()
+            && !Path::new(model).is_absolute()
         {
             return Err(format!(
-                "`model` is not an absolute path: {}",
-                model.display()
+                "`model` is neither the id of a model nor an absolute path: {model}"
             ));
         }
         let is_code = |code: &str| {
@@ -118,9 +117,187 @@ impl Config {
     }
 }
 
+/// Why the default model was not changed.
+#[derive(Debug, thiserror::Error)]
+pub enum SetModelError {
+    /// The user has to correct the file first.
+    #[error(transparent)]
+    Invalid(#[from] ConfigError),
+    #[error("cannot change {}: {error}", file.display())]
+    Io { file: PathBuf, error: io::Error },
+}
+
+/// Changes `model` in the file, which is created if needed. The rest of the
+/// file, comments included, stays as it is. Whatever happens, the file is
+/// either the old one or the new one.
+///
+/// # Errors
+///
+/// If the file is not valid as it is now, or cannot be read or written.
+pub fn set_model(file: &Path, id: &str) -> Result<(), SetModelError> {
+    let failed = |error| SetModelError::Io {
+        file: file.into(),
+        error,
+    };
+    let text = read(file).map_err(failed)?;
+    let text = with_model(&text, id).map_err(|problem| ConfigError {
+        file: file.into(),
+        problem,
+    })?;
+    replace(file, &text).map_err(failed)
+}
+
+/// The contents of the file, empty if it does not exist.
+fn read(file: &Path) -> io::Result<String> {
+    match fs::read_to_string(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        text => text,
+    }
+}
+
+fn with_model(text: &str, id: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Place {
+        model: Option<toml::Spanned<String>>,
+    }
+
+    Config::parse(text)?;
+    let place: Place = toml::from_str(text).map_err(|error| error.to_string())?;
+    let mut text = text.to_owned();
+    if let Some(model) = place.model {
+        text.replace_range(model.span(), &format!("\"{id}\""));
+    } else {
+        // A valid file has no tables: the end is as good as any other place.
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        if !text.is_empty() && !text.ends_with('\n') {
+            text += newline;
+        }
+        text += &format!("model = \"{id}\"{newline}");
+    }
+    Ok(text)
+}
+
+/// Replaces the contents of a file in one step.
+fn replace(file: &Path, text: &str) -> io::Result<()> {
+    // If it is a link, it stays one.
+    let target = match file.canonicalize() {
+        Err(error) if error.kind() == ErrorKind::NotFound => file.to_owned(),
+        target => target?,
+    };
+    if let Some(directory) = target.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    // Only one daemon uses this configuration, and only one of its threads.
+    let temporary = target.with_extension("toml.new");
+    let outcome = write(&temporary, text, &target).and_then(|()| fs::rename(&temporary, &target));
+    if outcome.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    outcome
+}
+
+/// Writes a new file, down to the disk, with the permissions of `like`.
+fn write(file: &Path, text: &str, like: &Path) -> io::Result<()> {
+    let mut output = File::create(file)?;
+    if let Ok(metadata) = fs::metadata(like) {
+        output.set_permissions(metadata.permissions())?;
+    }
+    output.write_all(text.as_bytes())?;
+    output.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ID: &str = "whisper-small";
+
+    #[test]
+    fn model_is_an_id_or_an_absolute_path() {
+        let config = Config::parse("model = 'whisper-small'").unwrap();
+        assert_eq!(config.model.as_deref(), Some(ID));
+        Config::parse("model = 'whisper-smal'").unwrap_err();
+    }
+
+    #[test]
+    fn setting_the_model_changes_nothing_else() {
+        let path = if cfg!(windows) {
+            r"C:\a.gguf"
+        } else {
+            "/a.gguf"
+        };
+        for (before, after) in [
+            ("", "model = \"whisper-small\"\n".to_owned()),
+            (
+                "# Mine\nlanguage = 'en' # not it",
+                "# Mine\nlanguage = 'en' # not it\nmodel = \"whisper-small\"\n".to_owned(),
+            ),
+            (
+                "# Mine\r\n\r\nsilence_ms=700\r\n",
+                "# Mine\r\n\r\nsilence_ms=700\r\nmodel = \"whisper-small\"\r\n".to_owned(),
+            ),
+            (
+                &format!("# è\r\n  model  =  '{path}'  # old\r\n# end\r\nlanguage = 'en'"),
+                "# è\r\n  model  =  \"whisper-small\"  # old\r\n# end\r\nlanguage = 'en'"
+                    .to_owned(),
+            ),
+            (
+                &format!("\u{feff}\"model\" = '''{path}'''\n"),
+                "\u{feff}\"model\" = \"whisper-small\"\n".to_owned(),
+            ),
+            (
+                "\u{feff}# only a comment",
+                "\u{feff}# only a comment\nmodel = \"whisper-small\"\n".to_owned(),
+            ),
+        ] {
+            let changed = with_model(before, ID).unwrap();
+            assert_eq!(changed, after);
+            let expected = Config {
+                model: Some(ID.into()),
+                ..Config::parse(before).unwrap()
+            };
+            assert_eq!(Config::parse(&changed), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn file_is_created_with_its_directory_or_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("new").join("config.toml");
+        set_model(&file, "parakeet-tdt-0.6b-v3").unwrap();
+        set_model(&file, ID).unwrap();
+        assert_eq!(Config::load(&file).unwrap().model.as_deref(), Some(ID));
+        // No temporary files are left.
+        let files = fs::read_dir(file.parent().unwrap()).unwrap();
+        assert_eq!(files.count(), 1);
+    }
+
+    #[test]
+    fn invalid_file_is_left_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("config.toml");
+        fs::write(&file, "silense_ms = 700").unwrap();
+        let error = set_model(&file, ID).unwrap_err();
+        assert!(matches!(error, SetModelError::Invalid(_)), "{error:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "silense_ms = 700");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn link_and_permissions_survive() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (file, link) = (directory.path().join("real"), directory.path().join("link"));
+        fs::write(&file, "# mine\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&file, &link).unwrap();
+        set_model(&link, ID).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        assert!(fs::read_to_string(&file).unwrap().contains(ID));
+    }
 
     #[test]
     fn missing_file_means_defaults() {

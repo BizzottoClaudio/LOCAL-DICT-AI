@@ -2,9 +2,10 @@
 //!
 //! | Thread | Owns | Can block on |
 //! |---|---|---|
-//! | control (the caller of [`Daemon::run`]) | [`Machine`], the queues of the others | nothing |
+//! | control (the caller of [`Daemon::run`]) | [`Machine`], the queues of the others, the configuration | small files: configuration, sizes of the models |
 //! | `audio` | microphone, voice detector, segmenter | opening and closing the microphone |
-//! | `engine` | engine and model | loading, decoding |
+//! | `engine` | engine and model | loading, decoding, deleting a model |
+//! | `pull`, one for each download | the file being downloaded | network, disk |
 //! | `accept` | listener | waiting for clients |
 //! | `client`, two for each connection | one half of the connection each | reading, writing |
 //!
@@ -20,6 +21,7 @@
 mod audio;
 mod clients;
 mod engine;
+mod models;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -39,13 +41,16 @@ use ldict_core::segmenter::SegmenterConfig;
 use ldict_core::session::{ClientId, Effect, Input, Listen, Machine, RunId, SessionConfig};
 use ldict_engine::{AudioSource, Clock, DecodeOptions, Engine, Vad};
 use ldict_ipc::{Connection, ConnectionWriter, Listener};
+use ldict_models::{Model, Store};
 use ldict_proto::{
     End, ErrorKind, ListenEvent, ListenRequest, Reply, Request, SessionStatus, StatusReport,
     StopReason,
 };
 
+use crate::config;
 use audio::{AudioCommand, AudioWorker};
 use engine::{EngineCommand, EngineWorker};
+use models::{Pull, Refusal};
 use run::RunData;
 
 /// How long the shutdown waits for the last replies to be written and for
@@ -65,6 +70,7 @@ pub struct Backends {
     pub vad: Box<dyn Vad>,
     pub engine: Box<dyn Engine>,
     pub clock: Arc<dyn Clock>,
+    pub models: Store,
 }
 
 /// How the daemon behaves.
@@ -74,9 +80,11 @@ pub struct Settings {
     /// Its `frame_samples` must be the one of [`Backends::vad`].
     pub segmenter: SegmenterConfig,
     pub decode: DecodeOptions,
-    /// Model of the sessions that do not choose one.
-    pub model: Option<PathBuf>,
-    /// Named in the errors that the user can solve by editing it.
+    /// Model of the sessions that do not choose one: an id or a path, as in
+    /// the configuration.
+    pub model: Option<String>,
+    /// Changed by `models default`, and named in the errors that the user can
+    /// solve by editing it.
     pub config_file: PathBuf,
     /// A client that takes longer than this to read a message is considered
     /// gone.
@@ -97,6 +105,11 @@ enum Message {
     ClientGone(ClientId),
     /// The outcome of an effect.
     Input(Input),
+    /// A reply prepared by another thread.
+    Answer {
+        client: ClientId,
+        reply: Reply,
+    },
     /// No client can connect any more, because of an error or because the
     /// daemon is shutting down.
     AcceptEnded(io::Result<()>),
@@ -161,6 +174,7 @@ impl Daemon {
             vad,
             engine,
             clock,
+            models,
         } = backends;
 
         // Every thread that must end before the process holds a clone.
@@ -171,7 +185,12 @@ impl Daemon {
         spawn("audio", &busy, move || worker.run(&commands))?;
 
         let (engine_queue, commands) = mpsc::channel();
-        let worker = EngineWorker::new(engine, settings.decode.clone(), inbox.clone());
+        let worker = EngineWorker::new(
+            engine,
+            settings.decode.clone(),
+            models.clone(),
+            inbox.clone(),
+        );
         spawn("engine", &busy, move || worker.run(&commands))?;
 
         let stopping = Arc::new(AtomicBool::new(false));
@@ -184,6 +203,7 @@ impl Daemon {
             machine: Machine::new(settings.session.clone()),
             settings,
             clock,
+            models,
             inbox,
             audio,
             engine: engine_queue,
@@ -191,6 +211,7 @@ impl Daemon {
             silent: HashSet::new(),
             clients: HashMap::new(),
             runs: HashMap::new(),
+            pulls: HashMap::new(),
             busy,
         };
         let outcome = control.serve(&messages);
@@ -232,7 +253,8 @@ struct Control {
     machine: Machine,
     settings: Settings,
     clock: Arc<dyn Clock>,
-    /// For the timers.
+    models: Store,
+    /// For the timers and the downloads.
     inbox: Sender<Message>,
     audio: Sender<AudioCommand>,
     engine: Sender<EngineCommand>,
@@ -244,7 +266,9 @@ struct Control {
     clients: HashMap<ClientId, Sender<Reply>>,
     /// What `OpenAudio` created and `Release` will free.
     runs: HashMap<RunId, Arc<RunData>>,
-    /// For the threads that write to the clients.
+    /// The downloads whose thread has not ended, each with who asked for it.
+    pulls: HashMap<ClientId, Pull>,
+    /// For the threads that write to the clients and those that download.
     busy: Sender<()>,
 }
 
@@ -269,6 +293,7 @@ impl Control {
             };
             log::info!("shutting down");
             self.input(Input::Shutdown);
+            self.pulls.values().for_each(Pull::cancel);
             return outcome;
         }
     }
@@ -301,6 +326,11 @@ impl Control {
         for message in messages.try_iter() {
             self.handle(message);
         }
+        // Those that wait for a download or for the removal of a model.
+        let waiting: Vec<ClientId> = self.clients.keys().copied().collect();
+        for client in waiting {
+            self.reply(client, Refusal::interrupted().into());
+        }
     }
 
     fn handle(&mut self, message: Message) {
@@ -325,9 +355,13 @@ impl Control {
             Message::ClientGone(client) => {
                 self.silent.remove(&client);
                 self.clients.remove(&client);
+                if let Some(pull) = self.pulls.get(&client) {
+                    pull.cancel();
+                }
                 self.input(Input::ClientGone { client });
             }
             Message::Input(input) => self.input(input),
+            Message::Answer { client, reply } => self.reply(client, reply),
             Message::AcceptEnded(_) => self.accepting = false,
             Message::Shutdown => {}
         }
@@ -353,10 +387,10 @@ impl Control {
         match request {
             Request::Listen(request) => match self.prepare(client, request) {
                 Ok((listen, matcher)) => self.listen(listen, matcher),
-                Err(reason) => {
+                Err(refusal) => {
                     let end = End {
                         text: String::new(),
-                        reason,
+                        reason: refusal.into(),
                     };
                     self.reply(client, Reply::Event(ListenEvent::End(end)));
                 }
@@ -364,7 +398,101 @@ impl Control {
             Request::Stop { session_id } => self.input(Input::Stop { client, session_id }),
             Request::Cancel { session_id } => self.input(Input::Cancel { client, session_id }),
             Request::Status => self.reply(client, Reply::Status(self.status())),
+            Request::ListModels => {
+                let default = self.settings.model.as_deref();
+                let default = default.and_then(|model| {
+                    let found = self.models.find(model);
+                    found.or_else(|| self.models.model_at(Path::new(model)))
+                });
+                let reply = models::list(&self.models, default);
+                self.reply(client, reply.map_or_else(Into::into, Reply::Models));
+            }
+            Request::PullModel { id } => {
+                if let Err(refusal) = self.pull(client, &id) {
+                    self.reply(client, refusal.into());
+                }
+            }
+            Request::RemoveModel { id } => match self.removable(&id) {
+                Ok(model) => self.input(Input::RemoveModel {
+                    client,
+                    model: self.models.path(model),
+                }),
+                Err(refusal) => self.reply(client, refusal.into()),
+            },
+            Request::SetDefaultModel { id } => {
+                let outcome = self.set_default_model(&id);
+                self.reply(client, outcome.map_or_else(Into::into, |()| Reply::Done));
+            }
         }
+    }
+
+    /// The model of the catalog that a command names.
+    fn known(&self, id: &str) -> Result<&'static Model, Refusal> {
+        self.models.find(id).ok_or_else(|| {
+            Refusal::new(
+                ErrorKind::Usage,
+                format!("unknown model {id:?}: `ldict models list` shows the known ones"),
+            )
+        })
+    }
+
+    fn pull(&mut self, client: ClientId, id: &str) -> Result<(), Refusal> {
+        let model = self.known(id)?;
+        if self.machine.is_shutting_down() {
+            return Err(Refusal::new(
+                ErrorKind::DaemonUnreachable,
+                "the daemon is shutting down",
+            ));
+        }
+        let store = self.models.clone();
+        let pull = Pull::start(store, model, client, &self.busy, self.inbox.clone())
+            .map_err(|error| Refusal::new(ErrorKind::Internal, error.to_string()))?;
+        self.pulls.insert(client, pull);
+        Ok(())
+    }
+
+    /// Whether the model is in use is up to the machine.
+    fn removable(&self, id: &str) -> Result<&'static Model, Refusal> {
+        let model = self.known(id)?;
+        // The lock of the store would tell as well, but only after unloading
+        // the model for nothing.
+        if self.pulls.values().any(|pull| pull.model.id == model.id) {
+            return Err(models::busy(model));
+        }
+        Ok(model)
+    }
+
+    fn set_default_model(&mut self, id: &str) -> Result<(), Refusal> {
+        let model = self.known(id)?;
+        models::require(&self.models, model)?;
+        config::set_model(&self.settings.config_file, model.id).map_err(|error| {
+            let error_kind = match error {
+                config::SetModelError::Invalid(_) => ErrorKind::Usage,
+                config::SetModelError::Io { .. } => ErrorKind::Internal,
+            };
+            Refusal::new(error_kind, error.to_string())
+        })?;
+        log::info!("default model: {id}");
+        self.settings.model = Some(model.id.into());
+        Ok(())
+    }
+
+    /// The file of the model with this id or, if there is none, this path.
+    fn model_file(&self, model: &str) -> Result<PathBuf, Refusal> {
+        if let Some(model) = self.models.find(model) {
+            models::require(&self.models, model)?;
+            return Ok(self.models.path(model));
+        }
+        let path = Path::new(model);
+        if !path.is_absolute() {
+            return Err(Refusal::new(
+                ErrorKind::Usage,
+                format!("neither the id of a model nor an absolute path: {model}"),
+            ));
+        }
+        // One file, one name: the machine compares them.
+        let known = self.models.model_at(path);
+        Ok(known.map_or_else(|| path.into(), |model| self.models.path(model)))
     }
 
     /// Validates the arguments of a `listen`.
@@ -372,32 +500,20 @@ impl Control {
         &self,
         client: ClientId,
         request: ListenRequest,
-    ) -> Result<(Listen, StopMatcher), StopReason> {
-        let refuse = |error_kind, message| StopReason::Error {
-            error_kind,
-            message,
-        };
+    ) -> Result<(Listen, StopMatcher), Refusal> {
         let matcher = StopMatcher::new(&request.stop_keywords, request.keep_keyword)
-            .map_err(|error| refuse(ErrorKind::Usage, error.to_string()))?;
-        let model = match (request.model, &self.settings.model) {
-            (Some(model), _) if Path::new(&model).is_absolute() => model.into(),
-            (Some(model), _) => {
-                return Err(refuse(
-                    ErrorKind::Usage,
-                    format!("the path of the model is not absolute: {model}"),
-                ));
-            }
-            (None, Some(model)) => model.clone(),
-            (None, None) => {
-                return Err(refuse(
-                    ErrorKind::ModelUnavailable,
-                    format!(
-                        "no model chosen: use --model or set `model` in {}",
-                        self.settings.config_file.display()
-                    ),
-                ));
-            }
-        };
+            .map_err(|error| Refusal::new(ErrorKind::Usage, error.to_string()))?;
+        let model = request.model.as_ref().or(self.settings.model.as_ref());
+        let model = model.ok_or_else(|| {
+            Refusal::new(
+                ErrorKind::ModelUnavailable,
+                format!(
+                    "no model chosen: use --model or `ldict models default`, or set `model` in {}",
+                    self.settings.config_file.display()
+                ),
+            )
+        })?;
+        let model = self.model_file(model)?;
         let duration = |ms: std::num::NonZeroU64| Duration::from_millis(ms.get());
         let listen = Listen {
             client,
@@ -465,7 +581,12 @@ impl Control {
                         Ok(()) => Reply::Done,
                         Err(error_kind) => Reply::Error {
                             error_kind,
-                            message: "no matching session is in progress".into(),
+                            message: match error_kind {
+                                ErrorKind::Busy => "a session is using this model",
+                                ErrorKind::DaemonUnreachable => "the daemon is shutting down",
+                                _ => "no matching session is in progress",
+                            }
+                            .into(),
                         },
                     },
                 ),
@@ -508,6 +629,12 @@ impl Control {
                     self.engine(EngineCommand::Load { load, model });
                 }
                 Effect::UnloadModel => self.engine(EngineCommand::Unload),
+                Effect::RemoveModel { client, model } => {
+                    // Always one of the store: see `request`.
+                    if let Some(model) = self.models.model_at(&model) {
+                        self.engine(EngineCommand::Remove { client, model });
+                    }
+                }
                 Effect::ArmIdleTimer { idle, after } => {
                     let inbox = self.inbox.clone();
                     let wake = move || {
@@ -542,14 +669,17 @@ impl Control {
                 log::info!("client {}: end, {}", client.0, describe(&end.reason));
                 true
             }
-            Reply::Event(ListenEvent::ModelReady | ListenEvent::Ready { .. }) => false,
-            Reply::Done | Reply::Status(_) | Reply::Error { .. } => true,
+            Reply::Event(ListenEvent::ModelReady | ListenEvent::Ready { .. }) | Reply::Pull(_) => {
+                false
+            }
+            Reply::Done | Reply::Status(_) | Reply::Models(_) | Reply::Error { .. } => true,
         };
         if let Some(replies) = self.clients.get(&client) {
             let _ = replies.send(reply);
         }
         if last {
             self.clients.remove(&client);
+            self.pulls.remove(&client);
         }
     }
 }

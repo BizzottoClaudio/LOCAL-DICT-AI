@@ -62,6 +62,7 @@ pub(crate) struct Disk {
 pub struct Store {
     directory: PathBuf,
     base_url: String,
+    catalog: &'static [Model],
     pub(crate) options: Options,
     pub(crate) disk: Disk,
 }
@@ -72,6 +73,7 @@ impl Store {
         Self {
             directory: directory.into(),
             base_url: BASE_URL.to_owned(),
+            catalog: CATALOG,
             options: Options::default(),
             disk: Disk {
                 available: |path| fs4::available_space(path),
@@ -87,6 +89,32 @@ impl Store {
         self.base_url = base_url.trim_end_matches('/').to_owned();
         self.options.https_only = !self.base_url.starts_with("http://");
         self
+    }
+
+    /// Replaces the catalog. Meant for tests, whose models have to be small.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: &'static [Model]) -> Self {
+        self.catalog = catalog;
+        self
+    }
+
+    /// The model with this id.
+    pub fn find(&self, id: &str) -> Option<&'static Model> {
+        self.catalog.iter().find(|model| model.id == id)
+    }
+
+    /// The model kept in the file at `path`, even if the path is not written
+    /// as [`Store::path`] does. Links with another name are not recognized.
+    pub fn model_at(&self, path: &Path) -> Option<&'static Model> {
+        let name = path.file_name()?;
+        let model = self
+            .catalog
+            .iter()
+            .find(|model| name.eq_ignore_ascii_case(model.file))?;
+        let own = self.path(model);
+        let same = own == path
+            || matches!((own.canonicalize(), path.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        same.then_some(model)
     }
 
     /// Where the file of `model` is, or will be once downloaded.
@@ -115,7 +143,7 @@ impl Store {
     ///
     /// See [`Store::state`].
     pub fn list(&self) -> Result<Vec<(&'static Model, State)>, Error> {
-        CATALOG
+        self.catalog
             .iter()
             .map(|model| Ok((model, self.state(model)?)))
             .collect()

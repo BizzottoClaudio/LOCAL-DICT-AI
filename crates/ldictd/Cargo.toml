@@ -26,6 +26,7 @@ env_logger.workspace = true
 ldict-core.workspace = true
 ldict-engine.workspace = true
 ldict-ipc.workspace = true
+ldict-models.workspace = true
 ldict-proto.workspace = true
 log.workspace = true
 serde.workspace = true
