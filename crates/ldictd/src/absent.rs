@@ -1,18 +1,23 @@
 //! What this build lacks: microphone, voice detector and engine. The daemon
 //! starts, answers, and refuses every session with the reason.
 
-use ldict_engine::{AudioSink, AudioSource, Capture, OpenError};
-
+#[cfg(not(feature = "microphone"))]
+pub use microphone::NoMicrophone;
 #[cfg(not(feature = "transcribe-cpp"))]
 pub use speech::{NoEngine, NoVad};
 
-pub struct NoMicrophone;
+#[cfg(not(feature = "microphone"))]
+mod microphone {
+    use ldict_engine::{AudioSink, AudioSource, Capture, OpenError};
 
-impl AudioSource for NoMicrophone {
-    fn open(&mut self, _sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
-        Err(OpenError::Unavailable(
-            "this build has no microphone support".into(),
-        ))
+    pub struct NoMicrophone;
+
+    impl AudioSource for NoMicrophone {
+        fn open(&mut self, _sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+            Err(OpenError::Unavailable(
+                "this build has no microphone support".into(),
+            ))
+        }
     }
 }
 

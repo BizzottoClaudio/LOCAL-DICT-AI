@@ -1,18 +1,462 @@
-//! The real microphone.
+//! The real microphone, on top of `handy-recorder`.
 
-#![expect(
-    unused_variables,
-    reason = "stub: remove when implementing the microphone"
-)]
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use crate::{AudioSink, AudioSource, Capture, OpenError};
+use handy_recorder::{
+    AudioChunk, Error, ErrorKind, Permission, Recorder, RecorderConfig, Sink, permission_status,
+};
+use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
 
-/// Captures from the default input device of the system.
-#[derive(Debug, Default)]
-pub struct Microphone {}
+use crate::{AudioEvent, AudioFault, AudioSink, AudioSource, Capture, Clock, OpenError, lock};
+
+/// Longest pause between two blocks of a working microphone. The recorder has
+/// the same limit, but on macOS it does not count the time spent suspended.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5);
+
+/// The same for the first block, which can take long with Bluetooth. The
+/// recorder gives up after 10 seconds, so this only notices a suspension.
+const LONGEST_START: Duration = Duration::from_secs(11);
+
+/// Captures from the default input device of the system, looked up at every
+/// [`open`](AudioSource::open).
+///
+/// A device that is lost, or whose configuration changes, breaks the capture:
+/// there is no fallback on another one. When it breaks, the last few
+/// hundredths of a second may not be delivered.
+///
+/// `open` gives up after 10 seconds. Closing can take 5 seconds if the system
+/// does not answer; the device is then released as soon as it does.
+pub struct Microphone {
+    clock: Arc<dyn Clock>,
+}
+
+impl Microphone {
+    /// The clock is only used to notice that the computer was suspended.
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self { clock }
+    }
+}
+
+impl fmt::Debug for Microphone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Microphone").finish_non_exhaustive()
+    }
+}
 
 impl AudioSource for Microphone {
     fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
-        todo!("microphone")
+        permission()?;
+        let capture = start(sink, self.clock.clone(), |config, on_failure| {
+            Recorder::open_with_failure_handler(config, on_failure)
+        })?;
+        Ok(Box::new(capture))
+    }
+}
+
+/// Whether this process can use the microphone. Never provokes the prompt.
+///
+/// # Errors
+///
+/// [`OpenError::PermissionDenied`] or [`OpenError::PermissionNotDetermined`];
+/// on macOS also [`OpenError::Unavailable`], if the system gives no answer.
+pub fn permission() -> Result<(), OpenError> {
+    allowed(permission_status())
+}
+
+fn allowed(permission: Permission) -> Result<(), OpenError> {
+    match permission {
+        Permission::Granted => Ok(()),
+        Permission::Denied => Err(OpenError::PermissionDenied),
+        Permission::NotDetermined => Err(OpenError::PermissionNotDetermined),
+        // Opening could provoke the prompt.
+        _ if cfg!(target_os = "macos") => Err(OpenError::Unavailable(
+            "the system does not say whether access is authorized".into(),
+        )),
+        // Windows has no prompt, and refuses to open if access is denied.
+        _ => Ok(()),
+    }
+}
+
+/// Makes the system ask the user for the microphone, if they have not decided
+/// yet, and waits for the answer. This is the only function that does it.
+///
+/// The system asks when a capture starts, so this opens the default device,
+/// which delivers silence until the user agrees, and throws the audio away.
+///
+/// # Errors
+///
+/// Those of [`permission`], [`OpenError::PermissionNotDetermined`] meaning
+/// that nobody answered in time; [`OpenError::Unavailable`] if there is no
+/// device to ask for.
+#[cfg(target_os = "macos")]
+pub fn request_permission(timeout: Duration) -> Result<(), OpenError> {
+    use std::thread;
+    use std::time::Instant;
+
+    use handy_recorder::CollectingSink;
+
+    if permission() != Err(OpenError::PermissionNotDetermined) {
+        return permission();
+    }
+    let deadline = Instant::now() + timeout;
+    // Never started: the recorder discards what it receives.
+    let _recorder = match Recorder::<CollectingSink>::open(RecorderConfig::speech()) {
+        Ok(recorder) => Some(recorder),
+        // Perhaps because the prompt is there.
+        Err(error) if error.kind() == ErrorKind::OpenTimedOut => None,
+        Err(error) => return Err(open_error(&error)),
+    };
+    while permission() == Err(OpenError::PermissionNotDetermined) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+    }
+    permission()
+}
+
+type FailureHandler = Box<dyn FnOnce(Error) + Send>;
+
+/// Opens a recorder with `open` and starts it.
+fn start(
+    sink: AudioSink,
+    clock: Arc<dyn Clock>,
+    open: impl FnOnce(RecorderConfig, FailureHandler) -> Result<Recorder<Blocks>, Error>,
+) -> Result<MicrophoneCapture, OpenError> {
+    let outlet = Arc::new(Outlet::default());
+    let config = RecorderConfig {
+        sample_rate: Some(SAMPLE_RATE_HZ),
+        ..RecorderConfig::speech()
+    };
+    let on_failure = {
+        let outlet = outlet.clone();
+        Box::new(move |error: Error| outlet.fail(fault(&error)))
+    };
+    let recorder = open(config, on_failure).map_err(|error| open_error(&error))?;
+
+    let blocks = Blocks {
+        outlet: outlet.clone(),
+        last: clock.now(),
+        longest_pause: LONGEST_START,
+        clock,
+    };
+    // Held until the outcome is known, so that a failure in the meantime is
+    // reported once: by this function or to the sink.
+    let mut slot = lock(&outlet.0);
+    recorder
+        .start(blocks)
+        .map_err(|error| open_error(&error.error))?;
+    *slot = Some(sink);
+    drop(slot);
+
+    let device = &recorder.info().device;
+    Ok(MicrophoneCapture {
+        device: DeviceInfo {
+            id: device.id.clone(),
+            name: device.name.clone(),
+        },
+        outlet,
+        _recorder: recorder,
+    })
+}
+
+struct MicrophoneCapture {
+    device: DeviceInfo,
+    outlet: Arc<Outlet>,
+    /// Closes the device when dropped.
+    _recorder: Recorder<Blocks>,
+}
+
+impl Capture for MicrophoneCapture {
+    fn device(&self) -> &DeviceInfo {
+        &self.device
+    }
+}
+
+impl Drop for MicrophoneCapture {
+    fn drop(&mut self) {
+        // The recorder does not wait for its failure handler, nor forever for
+        // a call to the sink. This does.
+        let sink = lock(&self.outlet.0).take();
+        drop(sink);
+    }
+}
+
+/// The sink, until the capture breaks or is closed. It is called with the lock
+/// held: whoever takes it out knows that no call is in progress.
+#[derive(Default)]
+struct Outlet(Mutex<Option<AudioSink>>);
+
+impl Outlet {
+    fn deliver(&self, samples: &[f32]) {
+        if let Some(sink) = &mut *lock(&self.0) {
+            sink(AudioEvent::Samples(samples));
+        }
+    }
+
+    fn fail(&self, fault: AudioFault) {
+        let mut slot = lock(&self.0);
+        if let Some(mut sink) = slot.take() {
+            sink(AudioEvent::Failed(fault));
+        }
+    }
+}
+
+/// Receives the audio from the recorder, on its thread.
+struct Blocks {
+    outlet: Arc<Outlet>,
+    clock: Arc<dyn Clock>,
+    /// When the last block arrived.
+    last: Duration,
+    longest_pause: Duration,
+}
+
+impl Sink for Blocks {
+    fn process_chunk(&mut self, chunk: AudioChunk<'_>) {
+        let now = self.clock.now();
+        let pause = now.saturating_sub(self.last);
+        if pause > self.longest_pause {
+            self.outlet.fail(AudioFault::Stalled);
+            return;
+        }
+        self.last = now;
+        self.longest_pause = LONGEST_PAUSE;
+        // One channel. The last block is padded with zeros.
+        let samples = &chunk.samples[..chunk.valid_frames];
+        if !samples.is_empty() {
+            self.outlet.deliver(samples);
+        }
+    }
+}
+
+fn fault(error: &Error) -> AudioFault {
+    match error.kind() {
+        ErrorKind::DeviceLost => AudioFault::DeviceLost,
+        ErrorKind::NoAudio | ErrorKind::Stalled => AudioFault::Stalled,
+        _ => AudioFault::Other(error.to_string()),
+    }
+}
+
+fn open_error(error: &Error) -> OpenError {
+    match error.kind() {
+        ErrorKind::PermissionDenied => OpenError::PermissionDenied,
+        _ => OpenError::Unavailable(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_undecided_or_unknown_permission_stops_macos() {
+        assert_eq!(allowed(Permission::Granted), Ok(()));
+        assert_eq!(
+            allowed(Permission::Denied),
+            Err(OpenError::PermissionDenied)
+        );
+        assert_eq!(
+            allowed(Permission::NotDetermined),
+            Err(OpenError::PermissionNotDetermined)
+        );
+        assert_eq!(
+            allowed(Permission::Unknown).is_err(),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[cfg(feature = "fake-microphone")]
+    mod capture {
+        use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+        use std::thread;
+
+        use handy_recorder::testing::{FakeError, FakeMic};
+
+        use super::*;
+        use crate::scripted::ManualClock;
+
+        /// More than any step takes, however slow the machine.
+        const LONG: Duration = Duration::from_secs(20);
+
+        #[derive(Debug, PartialEq)]
+        enum Heard {
+            Samples(Vec<f32>),
+            Failed(AudioFault),
+        }
+
+        fn sink() -> (AudioSink, Receiver<Heard>) {
+            let (heard, log) = mpsc::channel();
+            let sink = move |event: AudioEvent<'_>| {
+                let _ = heard.send(match event {
+                    AudioEvent::Samples(samples) => Heard::Samples(samples.to_vec()),
+                    AudioEvent::Failed(fault) => Heard::Failed(fault),
+                });
+            };
+            (Box::new(sink), log)
+        }
+
+        fn open(
+            device: &FakeMic,
+            clock: &Arc<ManualClock>,
+            sink: AudioSink,
+        ) -> Result<MicrophoneCapture, OpenError> {
+            start(sink, clock.clone(), |config, on_failure| {
+                device.open(config, Some(on_failure), LONG)
+            })
+        }
+
+        /// Until the sink is dropped, which must happen.
+        fn rest(log: &Receiver<Heard>) -> Vec<Heard> {
+            let mut events = Vec::new();
+            loop {
+                match log.recv_timeout(LONG) {
+                    Ok(event) => events.push(event),
+                    Err(RecvTimeoutError::Disconnected) => return events,
+                    Err(RecvTimeoutError::Timeout) => panic!("the sink is still there"),
+                }
+            }
+        }
+
+        #[test]
+        fn samples_arrive_unchanged_and_the_drop_closes() {
+            let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+            let (sink, log) = sink();
+            let capture = open(&device, &Arc::default(), sink).unwrap();
+            assert_eq!(capture.device().name, "Fake Mic");
+            assert!(device.is_streaming());
+
+            let sent: Vec<f32> = (0..960).map(|n| n as f32 / 960.0).collect();
+            assert!(device.push(&sent));
+            let mut heard = Vec::new();
+            while heard.len() < sent.len() {
+                match log.recv_timeout(LONG).unwrap() {
+                    Heard::Samples(samples) => heard.extend(samples),
+                    Heard::Failed(fault) => panic!("{fault}"),
+                }
+            }
+            assert_eq!(heard, sent);
+
+            drop(capture);
+            assert!(!device.is_streaming());
+            assert_eq!(rest(&log), []);
+        }
+
+        #[test]
+        fn other_formats_become_mono_at_16_khz() {
+            let device = FakeMic::new(48_000, 2);
+            let (sink, log) = sink();
+            let _capture = open(&device, &Arc::default(), sink).unwrap();
+            // Left and right differ: their average is 0.5.
+            for _ in 0..10 {
+                assert!(device.push(&[0.25, 0.75].repeat(4800)));
+            }
+            let mut heard = Vec::new();
+            // A second, less what the resampler holds back.
+            while heard.len() < 15_000 {
+                match log.recv_timeout(LONG).unwrap() {
+                    Heard::Samples(samples) => heard.extend(samples),
+                    Heard::Failed(fault) => panic!("{fault}"),
+                }
+            }
+            assert!(heard.len() <= 16_000);
+            assert!(heard[8_000..].iter().all(|s| (s - 0.5).abs() < 0.01));
+        }
+
+        #[test]
+        fn a_fault_is_the_last_event_and_closes_the_device() {
+            for (error, expected) in [
+                (FakeError::DeviceNotAvailable, Some(AudioFault::DeviceLost)),
+                (FakeError::Other, None),
+            ] {
+                let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+                let (sink, log) = sink();
+                let capture = open(&device, &Arc::default(), sink).unwrap();
+                assert!(device.push(&[0.5; 480]));
+                assert!(matches!(log.recv_timeout(LONG), Ok(Heard::Samples(_))));
+
+                assert!(device.report_error(error));
+                let events = rest(&log);
+                assert!(!device.is_streaming());
+                let Some((Heard::Failed(fault), before)) = events.split_last() else {
+                    panic!("{events:?}");
+                };
+                assert!(before.iter().all(|e| matches!(e, Heard::Samples(_))));
+                match expected {
+                    Some(expected) => assert_eq!(*fault, expected),
+                    None => assert!(matches!(fault, AudioFault::Other(_)), "{fault}"),
+                }
+                drop(capture);
+            }
+        }
+
+        #[test]
+        fn a_suspension_is_a_stall_even_if_the_audio_comes_back() {
+            // Before the first block, and between two.
+            for blocks_before in [0, 1] {
+                let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+                let clock = Arc::new(ManualClock::new());
+                let (sink, log) = sink();
+                let _capture = open(&device, &clock, sink).unwrap();
+                for _ in 0..blocks_before {
+                    assert!(device.push(&[0.5; 480]));
+                    assert!(matches!(log.recv_timeout(LONG), Ok(Heard::Samples(_))));
+                }
+                clock.advance(Duration::from_secs(3600));
+                assert!(device.push(&[0.5; 480]));
+                assert_eq!(rest(&log), [Heard::Failed(AudioFault::Stalled)]);
+            }
+        }
+
+        #[test]
+        fn a_slow_device_is_not_a_stall() {
+            let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+            let clock = Arc::new(ManualClock::new());
+            let (sink, log) = sink();
+            let _capture = open(&device, &clock, sink).unwrap();
+            for pause in [LONGEST_START, LONGEST_PAUSE] {
+                clock.advance(pause);
+                assert!(device.push(&[0.5; 480]));
+                assert!(matches!(log.recv_timeout(LONG), Ok(Heard::Samples(_))));
+            }
+        }
+
+        #[test]
+        fn the_drop_waits_for_the_fault_being_reported() {
+            let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+            let (entered, reporting) = mpsc::channel();
+            let (resume, resumed) = mpsc::channel::<()>();
+            let sink = Box::new(move |event: AudioEvent<'_>| {
+                assert_eq!(event, AudioEvent::Failed(AudioFault::DeviceLost));
+                entered.send(()).unwrap();
+                resumed.recv().unwrap();
+            });
+            let capture = open(&device, &Arc::default(), sink).unwrap();
+            assert!(device.report_error(FakeError::DeviceNotAvailable));
+            reporting.recv_timeout(LONG).unwrap();
+
+            let dropping = thread::spawn(move || drop(capture));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!dropping.is_finished());
+            resume.send(()).unwrap();
+            dropping.join().unwrap();
+        }
+
+        #[test]
+        fn a_device_that_does_not_open_is_an_error() {
+            let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+            let open = |error| {
+                device.fail_next_open(error);
+                let (sink, log) = sink();
+                let error = open(&device, &Arc::default(), sink).err().unwrap();
+                assert_eq!(rest(&log), []);
+                error
+            };
+            assert_eq!(
+                open(FakeError::PermissionDenied),
+                OpenError::PermissionDenied
+            );
+            for error in [FakeError::DeviceNotAvailable, FakeError::DeviceBusy] {
+                assert!(matches!(open(error), OpenError::Unavailable(_)));
+            }
+        }
     }
 }

@@ -10,6 +10,8 @@ mod absent;
 mod config;
 mod daemon;
 mod logging;
+#[cfg(all(target_os = "macos", feature = "microphone"))]
+mod permission;
 #[cfg(feature = "scripted")]
 mod scripted;
 
@@ -42,6 +44,10 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
+    #[cfg(all(target_os = "macos", feature = "microphone"))]
+    if permission::command()? {
+        return Ok(());
+    }
     let paths = Paths::from_env()?;
     logging::start(&paths.logs)?;
     log::info!(
@@ -49,6 +55,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     );
+    #[cfg(all(target_os = "macos", feature = "microphone"))]
+    permission::warn_if_borrowed();
     let config = Config::load(&paths.config)?;
 
     let mut arguments = std::env::args_os().skip(1);
@@ -95,12 +103,17 @@ fn run() -> Result<(), Box<dyn Error>> {
 
 /// The real ones, as far as this build has them.
 fn backends(paths: &Paths) -> Result<Backends, LoadError> {
+    let clock = Arc::new(SystemClock::new());
+    #[cfg(feature = "microphone")]
+    let source = ldict_engine::microphone::Microphone::new(clock.clone());
+    #[cfg(not(feature = "microphone"))]
+    let source = absent::NoMicrophone;
     let (engine, vad) = speech(paths)?;
     Ok(Backends {
-        source: Box::new(absent::NoMicrophone),
+        source: Box::new(source),
         vad,
         engine,
-        clock: Arc::new(SystemClock::new()),
+        clock,
     })
 }
 
