@@ -30,15 +30,12 @@ impl Cancellation {
         let same = cancellation.clone();
         // Also SIGTERM and SIGHUP, and the closing of the console.
         ctrlc::set_handler(move || same.exit())?;
-        #[cfg(unix)]
-        {
-            let same = cancellation.clone();
-            thread::Builder::new().spawn(move || {
-                if stdout::wait_until_closed() {
-                    same.exit();
-                }
-            })?;
-        }
+        let same = cancellation.clone();
+        thread::Builder::new().spawn(move || {
+            if stdout::wait_until_closed() {
+                same.exit();
+            }
+        })?;
         Ok(cancellation)
     }
 
@@ -75,8 +72,32 @@ impl Cancellation {
     }
 }
 
-/// On Windows only a write reveals that nobody reads a pipe: an empty one
-/// would be seen by the reader, and asking the system takes unsafe code.
+#[cfg(windows)]
+mod stdout {
+    use std::io;
+    use std::thread;
+    use std::time::Duration;
+
+    use ldict_ipc::windows::reader_is_gone;
+
+    /// The system has no notification.
+    const CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+    /// Blocks until the other end of stdout is closed. Returns false at once
+    /// if stdout is not a pipe, or cannot be watched.
+    pub fn wait_until_closed() -> bool {
+        // Not locked: the main thread writes to it.
+        let stdout = io::stdout();
+        loop {
+            match reader_is_gone(&stdout) {
+                Some(false) => thread::sleep(CHECK_INTERVAL),
+                Some(true) => return true,
+                None => return false,
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 mod stdout {
     use std::io;

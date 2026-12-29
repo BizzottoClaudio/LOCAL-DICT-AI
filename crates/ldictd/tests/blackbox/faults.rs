@@ -136,10 +136,15 @@ fn engine_error_or_panic_keeps_the_previous_segments() {
 fn failed_load_exits_6() {
     let mut daemon = Daemon::start(&json!({
         "sessions": [{"steps": dictation(1, &[])}, {"steps": dictation(1, &[])}, mute()],
-        "loads": [{"fail": "scripted failure"}],
+        "loads": [{"fail": "scripted failure", "after": "load"}],
         "decodes": [{"text": "Ancora. Fine."}],
     }));
-    let finished = daemon.home.run(&["listen"]);
+    let listen = Process::spawn(&mut daemon.home.cli(&["listen"]));
+    // A session that ends before the microphone is opened never opens it, and
+    // would leave its part of the script to the next one.
+    daemon.wait("opened", 1);
+    daemon.open("load");
+    let finished = listen.finish();
     finished.assert(6, "");
     assert!(finished.stderr.contains("scripted failure"), "{finished:?}");
 

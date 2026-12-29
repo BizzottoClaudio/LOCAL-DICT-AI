@@ -140,6 +140,26 @@ fn stop_with_stale_session_id_is_rejected() {
 }
 
 #[test]
+fn stop_in_the_middle_of_a_sentence_returns_it() {
+    let mut daemon = Daemon::start(&json!({
+        "sessions": [{"steps": [{"speech": 1000}]}, mute()],
+        "decodes": [{"text": "parole in corso"}],
+    }));
+    let listen = daemon.home.listen(&[]);
+    // The first block of audio is already speech.
+    listen.event("ready");
+    daemon.home.run(&["stop"]).assert(0, "");
+    let finished = listen.finish();
+    assert_eq!(finished.code, Some(0), "{finished:?}");
+    let end = finished.events().pop().unwrap();
+    assert_eq!(
+        (&end["text"], &end["stop_reason"]),
+        (&json!("parole in corso"), &json!("stop"))
+    );
+    daemon.assert_reusable();
+}
+
+#[test]
 fn stop_without_session_exits_9() {
     let daemon = Daemon::start(&json!({"sessions": [mute()]}));
     for arguments in [["stop"], ["cancel"]] {
@@ -312,13 +332,7 @@ fn cli_with_a_blocked_stdout_is_cancelled_after_write_timeout() {
 
 #[test]
 fn stdout_closed_by_consumer_is_silent_cancel() {
-    // On Windows it is noticed at the first write.
-    let without_events: &[bool] = if cfg!(windows) {
-        &[false]
-    } else {
-        &[false, true]
-    };
-    for &without_events in without_events {
+    for without_events in [false, true] {
         for format in ["text", "jsonl"] {
             let mut daemon = Daemon::start(&json!({
                 "sessions": [
@@ -353,17 +367,73 @@ fn stdout_closed_by_consumer_is_silent_cancel() {
     }
 }
 
-#[test]
+/// Ways to interrupt a process: the arguments for [`interrupt`].
 #[cfg(unix)]
+const INTERRUPTIONS: &[&str] = &["-INT", "-TERM"];
+/// The CLI treats Ctrl+C in the same way, but if whoever started the test
+/// ignores it, so do all the processes started from there.
+#[cfg(windows)]
+const INTERRUPTIONS: &[&str] = &["Ctrl+Break"];
+
+#[cfg(unix)]
+use crate::lifecycle::signal as interrupt;
+
+/// Presses these keys in the console of a process, which must not be the one
+/// of the test. PowerShell makes the system calls, which would be unsafe here.
+#[cfg(windows)]
+fn interrupt(keys: &str, process: u32) {
+    const SCRIPT: &str = r#"
+        Add-Type -TypeDefinition '
+            using System.Runtime.InteropServices;
+            public static class Keys {
+                delegate bool Handler(uint type);
+                static readonly Handler Ignore = type => true;
+                [DllImport("kernel32")] static extern bool FreeConsole();
+                [DllImport("kernel32")] static extern bool AttachConsole(uint process);
+                [DllImport("kernel32")] static extern bool SetConsoleCtrlHandler(Handler handler, bool add);
+                [DllImport("kernel32")] static extern bool GenerateConsoleCtrlEvent(uint type, uint group);
+                public static bool Press(uint type, uint process) {
+                    FreeConsole();
+                    return AttachConsole(process) && SetConsoleCtrlHandler(Ignore, true)
+                        && GenerateConsoleCtrlEvent(type, 0);
+                }
+            }'
+        if (-not [Keys]::Press($env:EVENT, $env:PROCESS)) { exit 2 }"#;
+    let event = match keys {
+        "Ctrl+C" => "0",
+        "Ctrl+Break" => "1",
+        _ => panic!("unknown keys: {keys}"),
+    };
+    let mut shell = std::process::Command::new("powershell");
+    shell.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
+    shell
+        .env("EVENT", event)
+        .env("PROCESS", process.to_string());
+    in_its_own_console(&mut shell);
+    let finished = Process::spawn(&mut shell).finish();
+    assert_eq!(finished.code, Some(0), "{finished:?}");
+}
+
+/// Invisible.
+#[cfg(windows)]
+fn in_its_own_console(command: &mut std::process::Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+}
+
+#[test]
 fn ctrl_c_cancels_and_exits_130() {
     let mut daemon = Daemon::start(&json!({
         "sessions": [{"steps": dictation(1, &[])}, mute()],
         "decodes": [{"text": "parole"}],
     }));
-    for signal in ["-INT", "-TERM"] {
-        let listen = daemon.home.listen(&[]);
+    for interruption in INTERRUPTIONS {
+        let mut listen = daemon.home.cli(&["listen", "--format", "jsonl"]);
+        #[cfg(windows)]
+        in_its_own_console(&mut listen);
+        let listen = Process::spawn(&mut listen);
         listen.event("ready");
-        crate::lifecycle::signal(signal, listen.id());
+        interrupt(interruption, listen.id());
         let finished = listen.finish();
         assert_eq!((finished.code, &*finished.stderr), (Some(130), ""));
         let end = finished.events().pop().unwrap();

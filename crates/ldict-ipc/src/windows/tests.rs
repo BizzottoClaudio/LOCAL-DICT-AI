@@ -52,6 +52,40 @@ fn assert_works(a: &mut Connection, b: &mut Connection) {
     assert_eq!(&buffer, b"!");
 }
 
+#[test]
+fn a_closed_reader_is_noticed_without_writing() {
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    assert_eq!(reader_is_gone(&writer), Some(false));
+    writer.write_all(b"x").unwrap();
+    assert_eq!(reader_is_gone(&writer), Some(false));
+    let mut buffer = [0; 8];
+    // The question left no trace.
+    assert_eq!(reader.read(&mut buffer).unwrap(), 1);
+    writer.write_all(b"unread").unwrap();
+    drop(reader);
+    assert_eq!(reader_is_gone(&writer), Some(true));
+}
+
+#[test]
+fn a_closed_reader_of_a_named_pipe_is_noticed() {
+    // Other programs often use a named pipe as the output of a process.
+    let name = address("reader").name;
+    let security = format!("D:P(A;;FA;;;{})", sys::current_user().unwrap());
+    let reader = Pipe::create(&name, &security, true).unwrap();
+    let writer = std::fs::OpenOptions::new().write(true).open(&name).unwrap();
+    assert_eq!(reader_is_gone(&writer), Some(false));
+    drop(reader);
+    assert_eq!(reader_is_gone(&writer), Some(true));
+}
+
+#[test]
+fn only_a_pipe_has_a_reader() {
+    let file = tempfile::tempfile().unwrap();
+    assert_eq!(reader_is_gone(&file), None);
+    let null = std::fs::OpenOptions::new().write(true).open("NUL").unwrap();
+    assert_eq!(reader_is_gone(&null), None);
+}
+
 /// Writes until the timeout and returns how much was accepted.
 fn fill(writer: &mut dyn ConnectionWriter) -> usize {
     let mut total = 0;

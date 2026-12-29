@@ -517,7 +517,8 @@ fn shutdown_returns_the_partial_text_and_refuses_later_sessions() {
 
     let refusal = machine.handle(Input::Listen(listen()));
     assert_eq!(refusal.len(), 1);
-    assert_eq!(failure(&refusal), (ErrorKind::Internal, ""));
+    assert_eq!(failure(&refusal), (ErrorKind::DaemonUnreachable, ""));
+    assert_eq!(the_end(&refusal).exit_code(), ExitCode::Unavailable);
     assert_eq!(machine.snapshot().session, None);
 
     // The model is still accounted for.

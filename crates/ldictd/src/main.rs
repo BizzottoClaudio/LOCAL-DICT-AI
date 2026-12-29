@@ -94,8 +94,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     daemon.run(listener, || {
-        // Fails if the listener is gone, which is just as good.
-        let _ = transport.connect(Duration::from_millis(100));
+        transport.connect(Duration::from_millis(100)).ok()
     })?;
     log::info!("stopped");
     Ok(())

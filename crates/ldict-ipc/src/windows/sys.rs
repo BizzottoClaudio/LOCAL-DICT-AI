@@ -13,15 +13,19 @@ use std::cell::UnsafeCell;
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::process;
 use std::ptr::{self, null, null_mut};
 use std::time::Duration;
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_PIPE_CLOSING_STATE, FILE_PIPE_DISCONNECTED_STATE, FILE_PIPE_LOCAL_INFORMATION,
+    FilePipeLocalInformation, NtQueryInformationFile,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, STATUS_SUCCESS,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Globalization::{LCMAP_UPPERCASE, LCMapStringEx, LOCALE_NAME_INVARIANT};
 use windows_sys::Win32::Security::Authorization::{
@@ -38,7 +42,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED,
+};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
@@ -363,6 +369,30 @@ pub fn wait_for_instance(name: &str, timeout: Duration) {
     let timeout = milliseconds(timeout).max(1);
     // SAFETY: the name is null-terminated and outlives the call.
     unsafe { WaitNamedPipeW(name.as_ptr(), timeout) };
+}
+
+/// Whether the other end of a pipe is closed, or `None` if the system does not
+/// tell, for example because it is not a pipe. Moves no data. Waits for a
+/// synchronous operation in progress on the same end.
+pub fn peer_is_gone(pipe: BorrowedHandle<'_>) -> Option<bool> {
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut information = FILE_PIPE_LOCAL_INFORMATION::default();
+    // SAFETY: the handle is valid as long as it is borrowed; the two outputs
+    // outlive the call, which completes before it returns, and the length is
+    // that of the second.
+    let result = unsafe {
+        NtQueryInformationFile(
+            pipe.as_raw_handle(),
+            &mut status,
+            (&raw mut information).cast(),
+            size_of_val(&information) as u32,
+            FilePipeLocalInformation,
+        )
+    };
+    (result == STATUS_SUCCESS).then_some(matches!(
+        information.NamedPipeState,
+        FILE_PIPE_CLOSING_STATE | FILE_PIPE_DISCONNECTED_STATE
+    ))
 }
 
 /// The SID of the user of this process.

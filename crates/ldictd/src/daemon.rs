@@ -24,21 +24,21 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-use std::io;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ldict_core::matcher::StopMatcher;
 use ldict_core::segmenter::SegmenterConfig;
 use ldict_core::session::{ClientId, Effect, Input, Listen, Machine, RunId, SessionConfig};
 use ldict_engine::{AudioSource, Clock, DecodeOptions, Engine, Vad};
-use ldict_ipc::{ConnectionWriter, Listener};
+use ldict_ipc::{Connection, ConnectionWriter, Listener};
 use ldict_proto::{
     End, ErrorKind, ListenEvent, ListenRequest, Reply, Request, SessionStatus, StatusReport,
     StopReason,
@@ -51,6 +51,13 @@ use run::RunData;
 /// How long the shutdown waits for the last replies to be written and for
 /// microphone and model to be released.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// How long, before that, the shutdown waits for the requests of the clients
+/// that are already connected. They write it as soon as they are.
+const LAST_REQUESTS: Duration = Duration::from_millis(500);
+
+/// How often a failed attempt to wake up the listener is repeated.
+const WAKE_RETRY: Duration = Duration::from_millis(20);
 
 /// The replaceable parts of the daemon.
 pub struct Backends {
@@ -78,6 +85,8 @@ pub struct Settings {
 
 /// Something for the control thread.
 enum Message {
+    /// A client connected. Followed by its `Request` or by `ClientGone`.
+    Connected(ClientId),
     /// A connection carries a request, to be answered on `writer`.
     Request {
         client: ClientId,
@@ -88,8 +97,9 @@ enum Message {
     ClientGone(ClientId),
     /// The outcome of an effect.
     Input(Input),
-    /// No client can connect any more.
-    AcceptFailed(io::Error),
+    /// No client can connect any more, because of an error or because the
+    /// daemon is shutting down.
+    AcceptEnded(io::Result<()>),
     Shutdown,
 }
 
@@ -129,13 +139,17 @@ impl Daemon {
 
     /// Serves the clients of `listener` until the shutdown.
     ///
-    /// `wake_listener` must make a blocked `accept` return, for example by
-    /// connecting to it.
+    /// `connect` connects to the listener, to wake it up when it is time to
+    /// stop. It is called again if it fails.
     ///
     /// # Errors
     ///
     /// If the listener or the system fail.
-    pub fn run(self, listener: Box<dyn Listener>, wake_listener: impl FnOnce()) -> io::Result<()> {
+    pub fn run(
+        self,
+        listener: Box<dyn Listener>,
+        connect: impl FnMut() -> Option<Connection>,
+    ) -> io::Result<()> {
         let Self {
             backends,
             settings,
@@ -173,6 +187,8 @@ impl Daemon {
             inbox,
             audio,
             engine: engine_queue,
+            accepting: true,
+            silent: HashSet::new(),
             clients: HashMap::new(),
             runs: HashMap::new(),
             busy,
@@ -180,11 +196,7 @@ impl Daemon {
         let outcome = control.serve(&messages);
 
         stopping.store(true, Ordering::SeqCst);
-        wake_listener();
-        // The requests that arrived in the meantime are refused.
-        for message in messages.try_iter() {
-            control.handle(message);
-        }
+        control.serve_last_clients(&messages, connect);
         // The other threads end when their queues are empty and closed.
         drop(control);
         if finished.recv_timeout(SHUTDOWN_GRACE) == Err(mpsc::RecvTimeoutError::Timeout) {
@@ -224,6 +236,10 @@ struct Control {
     inbox: Sender<Message>,
     audio: Sender<AudioCommand>,
     engine: Sender<EngineCommand>,
+    /// Clients can still connect.
+    accepting: bool,
+    /// The connections that have not asked for anything yet.
+    silent: HashSet<ClientId>,
     /// The connections that are still waiting for an answer.
     clients: HashMap<ClientId, Sender<Reply>>,
     /// What `OpenAudio` created and `Release` will free.
@@ -242,7 +258,10 @@ impl Control {
             };
             let outcome = match message {
                 Message::Shutdown => Ok(()),
-                Message::AcceptFailed(error) => Err(error),
+                Message::AcceptEnded(outcome) => {
+                    self.accepting = false;
+                    outcome
+                }
                 message => {
                     self.handle(message);
                     continue;
@@ -254,25 +273,63 @@ impl Control {
         }
     }
 
+    /// After the shutdown: answers everybody who managed to connect, and makes
+    /// sure that nobody else does.
+    fn serve_last_clients(
+        &mut self,
+        messages: &Receiver<Message>,
+        mut connect: impl FnMut() -> Option<Connection>,
+    ) {
+        let start = Instant::now();
+        // Kept open: some listeners skip a client that is already gone.
+        let mut last_client = None;
+        while self.accepting || !self.silent.is_empty() {
+            if self.accepting && last_client.is_none() {
+                last_client = connect().and_then(|mut connection| {
+                    connection.writer.write_all(clients::NOTHING).ok()?;
+                    Some(connection)
+                });
+            }
+            let left = LAST_REQUESTS.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            if let Ok(message) = messages.recv_timeout(left.min(WAKE_RETRY)) {
+                self.handle(message);
+            }
+        }
+        for message in messages.try_iter() {
+            self.handle(message);
+        }
+    }
+
     fn handle(&mut self, message: Message) {
         match message {
+            Message::Connected(client) => {
+                self.silent.insert(client);
+            }
             Message::Request {
                 client,
                 request,
                 writer,
-            } => match self.start_writer(client, writer) {
-                Ok(replies) => {
-                    self.clients.insert(client, replies);
-                    self.request(client, request);
+            } => {
+                self.silent.remove(&client);
+                match self.start_writer(client, writer) {
+                    Ok(replies) => {
+                        self.clients.insert(client, replies);
+                        self.request(client, request);
+                    }
+                    Err(error) => log::error!("client {}: {error}", client.0),
                 }
-                Err(error) => log::error!("client {}: {error}", client.0),
-            },
+            }
             Message::ClientGone(client) => {
+                self.silent.remove(&client);
                 self.clients.remove(&client);
                 self.input(Input::ClientGone { client });
             }
             Message::Input(input) => self.input(input),
-            Message::AcceptFailed(_) | Message::Shutdown => {}
+            Message::AcceptEnded(_) => self.accepting = false,
+            Message::Shutdown => {}
         }
     }
 

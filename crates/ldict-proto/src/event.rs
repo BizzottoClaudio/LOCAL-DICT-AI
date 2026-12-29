@@ -127,7 +127,7 @@ pub enum StopReason {
 pub enum ErrorKind {
     /// Invalid arguments, for example a keyword without letters or digits.
     Usage,
-    /// The daemon cannot be reached; nothing was started.
+    /// The daemon cannot be reached, or is shutting down; nothing was started.
     DaemonUnreachable,
     /// CLI and daemon speak different protocol versions; nothing was started.
     ProtocolMismatch,
