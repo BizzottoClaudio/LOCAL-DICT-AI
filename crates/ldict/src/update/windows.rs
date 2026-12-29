@@ -80,6 +80,8 @@ impl Installation {
             self.remove(&[OLD, REPLACED]);
             return Ok(());
         };
+        // Before it changes its name, by which it is recognized.
+        let _ = service::execute(ServiceCommand::Stop);
         let end = match undo(replacements) {
             Ok(()) => {
                 self.remove(&[INCOMING, REPLACED]);
