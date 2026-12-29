@@ -38,6 +38,11 @@ toml.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target."cfg(windows)".dev-dependencies]
+# The daemons started by the CLI must not outlive the tests.
+win32job = "2.1"
+windows-registry = "0.101"
+
 [[test]]
 name = "blackbox"
 required-features = ["scripted"]

@@ -10,10 +10,13 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::cell::UnsafeCell;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, HandleOrNull, OwnedHandle,
+};
+use std::path::{Path, PathBuf};
 use std::process;
 use std::ptr::{self, null, null_mut};
 use std::time::Duration;
@@ -23,9 +26,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FilePipeLocalInformation, NtQueryInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, STATUS_SUCCESS,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    LocalFree, STATUS_SUCCESS, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Globalization::{LCMAP_UPPERCASE, LCMapStringEx, LOCALE_NAME_INVARIANT};
 use windows_sys::Win32::Security::Authorization::{
@@ -46,11 +49,17 @@ use windows_sys::Win32::System::IO::{
     CancelIoEx, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+    CREATE_BREAKAWAY_FROM_JOB, CreateEventW, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess,
+    GetExitCodeProcess, GetProcessId, INFINITE, OpenProcess, OpenProcessToken,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOW,
+    SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::core::{BOOL, PWSTR};
 
@@ -265,6 +274,22 @@ impl Pipe {
         Ok(count as usize)
     }
 
+    /// The id of the process at the other end, for a pipe that was
+    /// [opened](Self::open). It may have been given to another process since.
+    pub fn server_id(&self) -> io::Result<u32> {
+        let mut id = 0;
+        // SAFETY: the handle is valid and `id` outlives the call.
+        if unsafe { GetNamedPipeServerProcessId(self.0.as_raw_handle(), &mut id) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(id)
+    }
+
+    /// Whether the other end is closed, as far as the system tells.
+    pub fn peer_is_gone(&self) -> bool {
+        peer_is_gone(self.0.as_handle()) == Some(true)
+    }
+
     /// The SID of the owner of the pipe, which all its instances share.
     pub fn owner(&self) -> io::Result<String> {
         let mut owner = null_mut();
@@ -395,11 +420,162 @@ pub fn peer_is_gone(pipe: BorrowedHandle<'_>) -> Option<bool> {
     ))
 }
 
+/// A process, running or ended. Its id is not given to another one as long as
+/// this value exists.
+#[derive(Debug)]
+pub struct Process(OwnedHandle);
+
+impl Process {
+    /// The process that has this id now.
+    ///
+    /// # Errors
+    ///
+    /// If there is none, or if this user cannot end it.
+    pub fn open(id: u32) -> io::Result<Self> {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+        // SAFETY: no pointer is passed. The result is null or a new handle.
+        let handle = unsafe { HandleOrNull::from_raw_handle(OpenProcess(access, 0, id)) };
+        OwnedHandle::try_from(handle)
+            .map(Self)
+            .map_err(|_| io::Error::last_os_error())
+    }
+
+    /// Starts a program, without arguments, that has nothing to do with this
+    /// process: it gets no console, no standard streams and no handles, its
+    /// current directory is its own, and it does not belong to the job of this
+    /// process, unless the job forbids to leave it.
+    ///
+    /// # Errors
+    ///
+    /// If the program cannot be started.
+    pub fn launch(program: &Path) -> io::Result<Self> {
+        match Self::launch_with(program, DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB) {
+            // Also when the program cannot be executed, but then the second
+            // attempt says so.
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => {
+                Self::launch_with(program, DETACHED_PROCESS)
+            }
+            result => result,
+        }
+    }
+
+    fn launch_with(program: &Path, flags: PROCESS_CREATION_FLAGS) -> io::Result<Self> {
+        let directory = program.parent().unwrap_or(program);
+        let directory: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+        let program: Vec<u16> = program.as_os_str().encode_wide().collect();
+        // A path cannot contain quotes.
+        let quote = u16::from(b'"');
+        let mut command_line = [&[quote], &program[..], &[quote, 0]].concat();
+        let program = [&program[..], &[0]].concat();
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            // The streams are null: none. No busy cursor, as there will be no
+            // window to end it.
+            dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+            ..Default::default()
+        };
+        let mut started = PROCESS_INFORMATION::default();
+        // SAFETY: the three texts are null-terminated and, like the two
+        // structures, outlive the call; the command line can be written to.
+        let created = unsafe {
+            CreateProcessW(
+                program.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags,
+                null(),
+                directory.as_ptr(),
+                &startup,
+                &mut started,
+            )
+        };
+        if created == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call succeeded, so both are new handles of ours.
+        unsafe {
+            drop(OwnedHandle::from_raw_handle(started.hThread));
+            Ok(Self(OwnedHandle::from_raw_handle(started.hProcess)))
+        }
+    }
+
+    /// The id of the process.
+    pub fn id(&self) -> u32 {
+        // SAFETY: the handle is valid as long as `self`.
+        unsafe { GetProcessId(self.0.as_raw_handle()) }
+    }
+
+    /// The file it executes.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not tell, for example because the process has ended.
+    pub fn program(&self) -> io::Result<PathBuf> {
+        // The longest path that the system supports.
+        let mut path = vec![0; 32 * 1024];
+        let mut length = path.len() as u32;
+        // SAFETY: the handle is valid and the buffer has `length` units.
+        let found = unsafe {
+            QueryFullProcessImageNameW(
+                self.0.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                path.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if found == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    /// Waits for its end and tells whether it has ended.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        // SAFETY: the handle is valid as long as `self`.
+        let result = unsafe { WaitForSingleObject(self.0.as_raw_handle(), milliseconds(timeout)) };
+        result == WAIT_OBJECT_0
+    }
+
+    /// `None` as long as it is running.
+    pub fn exit_code(&self) -> Option<u32> {
+        if !self.wait(Duration::ZERO) {
+            return None;
+        }
+        let mut code = 0;
+        // SAFETY: the handle is valid and `code` outlives the call.
+        let read = unsafe { GetExitCodeProcess(self.0.as_raw_handle(), &mut code) };
+        debug_assert_ne!(read, 0, "an ended process has an exit code");
+        Some(code)
+    }
+
+    /// The SID of its user.
+    pub(super) fn user(&self) -> io::Result<String> {
+        user_of(self.0.as_handle())
+    }
+
+    /// Ends it, without a chance to clean up. It may take a moment.
+    pub(super) fn terminate(&self) -> io::Result<()> {
+        // SAFETY: the handle is valid as long as `self`.
+        if unsafe { TerminateProcess(self.0.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 /// The SID of the user of this process.
 pub fn current_user() -> io::Result<String> {
-    let mut token = null_mut();
     // SAFETY: the pseudo handle of the process is always valid.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    user_of(unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) })
+}
+
+/// The SID of the user of a process.
+fn user_of(process: BorrowedHandle<'_>) -> io::Result<String> {
+    let mut token = null_mut();
+    // SAFETY: the handle is valid as long as it is borrowed.
+    if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the handle is valid and nobody else owns it.

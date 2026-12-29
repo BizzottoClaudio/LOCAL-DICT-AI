@@ -13,5 +13,7 @@ mod options;
 mod output;
 #[cfg(feature = "transcribe-cpp")]
 mod real_models;
+#[cfg(windows)]
+mod service;
 mod sessions;
 mod support;

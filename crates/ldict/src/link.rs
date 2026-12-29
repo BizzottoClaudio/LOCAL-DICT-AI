@@ -4,19 +4,44 @@ use std::io::{Read, Write};
 use std::time::Duration;
 
 use ldict_ipc::paths::Paths;
-use ldict_ipc::{Connection, ConnectionWriter, NativeTransport, Transport};
+use ldict_ipc::{ConnectError, Connection, ConnectionWriter, NativeTransport, Transport};
 use ldict_proto::codec::{DecodeError, Decoder, encode};
 use ldict_proto::{ErrorKind, Reply, Request};
 
 /// How long a daemon that exists can take to accept the connection, and then
 /// to read the request.
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What to do if the daemon is not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Start it, where the system allows it: on macOS the microphone would be
+    /// granted to the terminal instead of the daemon.
+    IfNeeded,
+    /// Fail.
+    Never,
+}
 
 /// Why there is no reply.
 #[derive(Debug)]
 pub struct Failure {
     pub error_kind: ErrorKind,
     pub message: String,
+}
+
+impl From<ConnectError> for Failure {
+    fn from(error: ConnectError) -> Self {
+        Self::unreachable(error.to_string())
+    }
+}
+
+impl Failure {
+    pub fn unreachable(message: impl Into<String>) -> Self {
+        Self {
+            error_kind: ErrorKind::DaemonUnreachable,
+            message: message.into(),
+        }
+    }
 }
 
 /// The replies to a request.
@@ -29,19 +54,32 @@ pub struct Replies {
     undelivered: bool,
 }
 
-/// Connects and sends the request. The connection stays open until both the
-/// returned values are dropped, or the writer is shut down.
-pub fn send(request: &Request) -> Result<(Replies, Box<dyn ConnectionWriter>), Failure> {
-    let paths = Paths::from_env().map_err(|error| Failure {
+/// The locations for this process.
+pub fn paths() -> Result<Paths, Failure> {
+    Paths::from_env().map_err(|error| Failure {
         error_kind: ErrorKind::Usage,
         message: error.to_string(),
-    })?;
-    let Connection { reader, mut writer } = NativeTransport::new(&paths.data)
-        .connect(TIMEOUT)
-        .map_err(|error| Failure {
-            error_kind: ErrorKind::DaemonUnreachable,
-            message: error.to_string(),
-        })?;
+    })
+}
+
+/// Connects, possibly after starting the daemon, and sends the request. The connection stays open until both the
+/// returned values are dropped, or the writer is shut down.
+pub fn send(
+    request: &Request,
+    start: Start,
+) -> Result<(Replies, Box<dyn ConnectionWriter>), Failure> {
+    let paths = paths()?;
+    let transport = NativeTransport::new(&paths.data);
+    let connection = match transport.connect(TIMEOUT) {
+        #[cfg(windows)]
+        Err(ConnectError::NotRunning) if start == Start::IfNeeded => {
+            crate::service::start(&transport, &paths)?
+        }
+        result => result?,
+    };
+    #[cfg(not(windows))]
+    let _ = start;
+    let Connection { reader, mut writer } = connection;
     let delivered = writer
         .set_write_timeout(Some(TIMEOUT))
         .and_then(|()| writer.write_all(&encode(request)));

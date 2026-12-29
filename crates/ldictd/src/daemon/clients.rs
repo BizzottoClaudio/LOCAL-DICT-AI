@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ldict_core::session::ClientId;
-use ldict_ipc::{Connection, ConnectionWriter, Listener};
+use ldict_ipc::{Connection, ConnectionWriter, Listener, SHUT_DOWN};
 use ldict_proto::codec::{DecodeError, Decoder, encode};
 use ldict_proto::{ErrorKind, Reply, Request};
 
@@ -19,6 +19,15 @@ const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Sent by the daemon to itself to end [`accept`]: a request for nothing.
 pub const NOTHING: &[u8] = b"\n";
+
+/// What a client can ask for.
+enum Asked {
+    Request(Request),
+    /// [`SHUT_DOWN`].
+    ShutDown,
+    /// [`NOTHING`], or it left without asking.
+    Nothing,
+}
 
 /// Accepts connections until the listener fails or, once it is `stopping`,
 /// finds one that asks for [`NOTHING`]. Those that came before it are served.
@@ -81,14 +90,18 @@ fn forward_request(
         mut writer,
     } = connection;
     match read_request(&mut *reader) {
-        Ok(Some(request)) => {
+        Ok(Asked::Request(request)) => {
             let _ = inbox.send(Message::Request {
                 client,
                 request,
                 writer,
             });
         }
-        Ok(None) => return None,
+        Ok(Asked::ShutDown) => {
+            log::info!("client {}: asks to shut down", client.0);
+            let _ = inbox.send(Message::Shutdown);
+        }
+        Ok(Asked::Nothing) => return None,
         Err(error) => {
             log::warn!("client {}: {error}", client.0);
             let refusal = Reply::Error {
@@ -104,22 +117,25 @@ fn forward_request(
     Some(reader)
 }
 
-/// `None` if the client leaves without asking anything, or asks for
-/// [`NOTHING`].
-fn read_request(reader: &mut dyn Read) -> Result<Option<Request>, DecodeError> {
+fn read_request(reader: &mut dyn Read) -> Result<Asked, DecodeError> {
     let mut decoder = Decoder::new();
     let mut buffer = [0; 4096];
     let mut starting = true;
     loop {
         let count = match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => return decoder.finish().map(|()| None),
+            Ok(0) | Err(_) => return decoder.finish().map(|()| Asked::Nothing),
             Ok(count) => count,
         };
-        if mem::take(&mut starting) && &buffer[..count] == NOTHING {
-            return Ok(None);
+        // These two are so short that they always come in one piece.
+        if mem::take(&mut starting) {
+            match &buffer[..count] {
+                NOTHING => return Ok(Asked::Nothing),
+                SHUT_DOWN => return Ok(Asked::ShutDown),
+                _ => {}
+            }
         }
         if let Some(first) = decoder.feed(&buffer[..count]).into_iter().next() {
-            return first.map(Some);
+            return first.map(Asked::Request);
         }
     }
 }

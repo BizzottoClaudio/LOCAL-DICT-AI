@@ -8,6 +8,7 @@ mod devices;
 mod link;
 mod listen;
 mod models;
+mod service;
 mod watch;
 
 use std::fmt::Display;
@@ -18,21 +19,24 @@ use ldict_proto::{ErrorKind, ExitCode, ModelState, Reply, Request, SessionId, St
 use serde::Serialize;
 
 use arguments::{Arguments, Command, ReportFormat};
-use link::Failure;
+use link::{Failure, Start};
 
 fn main() -> std::process::ExitCode {
     // On a usage error, prints it and exits with `ExitCode::Usage`.
     let code = match Arguments::parse().command {
         Command::Listen(arguments) => listen::run(arguments),
-        Command::Stop { session } => command(&Request::Stop {
-            session_id: session.map(SessionId),
-        }),
-        Command::Cancel { session } => command(&Request::Cancel {
-            session_id: session.map(SessionId),
-        }),
+        Command::Stop { session } => {
+            let session_id = session.map(SessionId);
+            command(&Request::Stop { session_id }, Start::Never)
+        }
+        Command::Cancel { session } => {
+            let session_id = session.map(SessionId);
+            command(&Request::Cancel { session_id }, Start::Never)
+        }
         Command::Status { format } => status(format),
-        Command::Devices(command) => devices::run(command),
-        Command::Models(command) => models::run(command),
+        Command::Devices { start, command } => devices::run(command, start.into()),
+        Command::Models { start, command } => models::run(command, start.into()),
+        Command::Service(command) => service::run(command),
     };
     code.into()
 }
@@ -60,15 +64,15 @@ fn output_failed(error: &io::Error) -> ExitCode {
     ExitCode::Internal
 }
 
-fn command(request: &Request) -> ExitCode {
-    match ask(request) {
+fn command(request: &Request, start: Start) -> ExitCode {
+    match ask(request, start) {
         Ok(_) => ExitCode::Success,
         Err(failure) => fail(&failure),
     }
 }
 
 fn status(format: ReportFormat) -> ExitCode {
-    match ask(&Request::Status) {
+    match ask(&Request::Status, Start::Never) {
         Ok(Reply::Status(report)) => print_report(&report, format, describe),
         Ok(_) => fail(&Failure::unexpected_reply()),
         Err(failure) => fail(&failure),
@@ -92,8 +96,8 @@ fn print_report<T: Serialize>(
 }
 
 /// Sends a request that has a single reply.
-fn ask(request: &Request) -> Result<Reply, Failure> {
-    let (mut replies, _writer) = link::send(request)?;
+fn ask(request: &Request, start: Start) -> Result<Reply, Failure> {
+    let (mut replies, _writer) = link::send(request, start)?;
     match replies.next()? {
         Reply::Error {
             error_kind,

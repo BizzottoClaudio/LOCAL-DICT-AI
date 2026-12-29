@@ -1,6 +1,6 @@
 # LDict su Windows
 
-Windows x64 con una GPU che ha un driver Vulkan. Per ora il daemon si avvia a mano: niente servizio né avvio al login. Nessun passo chiede diritti di amministratore, salvo installare i requisiti che mancano.
+Windows x64 con una GPU che ha un driver Vulkan. Il daemon è un normale processo dell'utente: lo avvia il primo comando che ne ha bisogno e, se lo si installa, il login. Nessun passo chiede diritti di amministratore, salvo installare i requisiti che mancano.
 
 ## Requisiti
 
@@ -23,10 +23,10 @@ In PowerShell, dalla radice del repo:
    cargo build --release --locked --features ldictd/vulkan,ldictd/microphone
    ```
 
-2. **Avviare il daemon.** Non apre finestre e resta attivo fino a `Stop-Process -Name ldictd` o alla disconnessione.
+2. **Installare il servizio.** Avvia il daemon, ora e a ogni login. Non apre finestre. Il passo è facoltativo: `listen`, `devices list` e `models` avviano comunque il daemon se non è in esecuzione, salvo `--no-start`.
 
    ```powershell
-   Start-Process target\release\ldictd.exe
+   target\release\ldict.exe service install
    target\release\ldict.exe status
    ```
 
@@ -45,9 +45,31 @@ In PowerShell, dalla radice del repo:
 
    Il testo esce su stdout. Il microfono è quello di ingresso predefinito del sistema, salvo [sceglierne un altro](#scelta-del-microfono). La primissima dettatura con ogni modello, e la prima dopo un aggiornamento del driver, può far aspettare il testo 10-20 secondi: il driver compila gli shader.
 
+## Servizio
+
+| Comando | Effetto |
+|---|---|
+| `ldict service install` | Registra `ldictd.exe`, quello accanto a `ldict.exe`, per l'avvio al login, e lo avvia. Si può ripetere |
+| `ldict service uninstall` | Toglie l'avvio al login e ferma il daemon. Configurazione, modelli e log restano |
+| `ldict service start`, `stop`, `restart` | Avvia, ferma, riavvia |
+
+- Non è un servizio di Windows, che non vedrebbe il microfono, ma il valore `ldict` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Se il daemon viene disattivato in Gestione attività, App di avvio, `install` non lo riattiva: va riattivato lì.
+- `stop` chiude una sessione in corso restituendo il testo dettato fino a quel punto. Se il daemon non reagisce entro 5 secondi viene terminato.
+- Dopo aver spostato i programmi: `service install` dalla nuova posizione, poi `service restart`.
+- Per aggiornarli: `service stop`, sostituire i file o ricompilare, `service start`.
+
+### Prova dell'avvio al login
+
+1. `ldict service install`, poi `ldict status`: exit 0.
+2. Disconnettersi e rientrare, senza lanciare alcun comando `ldict`.
+3. Dopo un minuto, `Get-Process ldictd | Select-Object Id, Path, StartTime`: un solo processo, con il percorso giusto, avviato dopo il login. Non deve essere apparsa alcuna finestra.
+4. `ldict listen --no-start --stop-keyword "fine dettatura"`: deve funzionare, microfono compreso.
+5. Ripetere i passi 2-4 dopo un riavvio del PC.
+6. `ldict service uninstall`, disconnettersi e rientrare: `ldict status` deve dare exit 3.
+
 ## Configurazione
 
-`%APPDATA%\ldict\config.toml`, tutto facoltativo. Dopo una modifica il daemon va riavviato.
+`%APPDATA%\ldict\config.toml`, tutto facoltativo. Dopo una modifica: `ldict service restart`.
 
 ```toml
 device = "Microfono (USB Audio)"              # nome o id; senza, il predefinito di sistema
@@ -78,16 +100,21 @@ I log sono in `%LOCALAPPDATA%\ldict\logs`.
 |---|---|
 | Build: `VULKAN_SDK is not set` | Impostarla nella finestra in cui si compila |
 | Build: CMake non trovato | Il `PATH` del passo 1; con Visual Studio completo la cartella è `Community` o `Professional` sotto `Program Files` |
-| Build: `failed to remove file` su `ldictd.exe` | Il daemon è in esecuzione: `Stop-Process -Name ldictd` |
-| Exit 3, daemon non in esecuzione | Passo 2; se si chiude subito, il motivo è nel log |
+| Build: `failed to remove file` su `ldictd.exe` | Il daemon è in esecuzione: `ldict service stop` |
+| Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
+| Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log |
+| Exit 3, `cannot start …` con `os error 225` | Microsoft Defender ha bloccato `ldictd.exe`: i dettagli sono in Sicurezza di Windows, Cronologia protezione. È successo durante i test del servizio, con `Behavior:Win32/Persistence.A!ml`: i programmi non sono firmati e si registrano per l'avvio al login. Se consentirlo lo decide chi usa il PC |
+| Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `ldict service restart` |
+| `service stop`: `is not the daemon of this user` | Un altro programma risponde al posto del daemon e non viene toccato: il messaggio dice quale |
 | Exit 5 | Impostazioni, Privacy e sicurezza, Microfono: consentire l'accesso alle app desktop. Controllare che ci sia un dispositivo di ingresso. Se il microfono scelto non esiste o il suo nome è ambiguo, il messaggio elenca quelli collegati |
 | Exit 6 | Il messaggio dice se il modello non è scaricato, se non supporta la lingua o se la GPU di `config.toml` non esiste, con l'elenco di quelle disponibili |
-| Decodifiche di secondi, `status` dice `CPU` | La GPU non è utilizzabile o non ha memoria libera: chiudere ciò che la occupa e riavviare il daemon |
-| Dopo molti cambi di modello la memoria video non torna libera | Fino a circa 1,2 GB resta al processo: riavviare il daemon |
+| Decodifiche di secondi, `status` dice `CPU` | La GPU non è utilizzabile o non ha memoria libera: chiudere ciò che la occupa, poi `ldict service restart` |
+| Dopo molti cambi di modello la memoria video non torna libera | Fino a circa 1,2 GB resta al processo: `ldict service restart` |
 
 ## Sviluppo
 
 - Elenco dei microfoni dal sistema vero, senza aprirne: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored lists_the_devices --nocapture`.
+- I test del servizio scrivono in `HKCU\...\Run` un valore `ldict-test-…` e lo tolgono; il nome viene dalla variabile `LDICT_RUN_VALUE`, che serve solo a questo. Non toccano il servizio installato. Ripetuti molte volte possono far intervenire Defender, che poi blocca `target\debug\ldictd.exe` e fa fallire anche gli altri test con `os error 225`.
 - Senza Vulkan: `--features ldictd/transcribe-cpp`, solo CPU. Senza motore, per i test: `--features ldictd/scripted`.
 - Modelli reali, con una propria registrazione in italiano, WAV mono a 16 kHz, e accanto un `.txt` con lo stesso nome e la trascrizione. Le ultime due parole fanno da keyword:
 

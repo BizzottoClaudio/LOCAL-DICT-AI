@@ -9,6 +9,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use ldict_proto::options::{check_language, check_term};
 use ldict_proto::{ListenRequest, SessionId};
 
+use crate::link::Start;
+
 /// Local dictation: turns speech into text.
 #[derive(Debug, Parser)]
 #[command(name = "ldict", version)]
@@ -39,11 +41,58 @@ pub enum Command {
         format: ReportFormat,
     },
     /// Show the microphones.
-    #[command(subcommand)]
-    Devices(DevicesCommand),
+    Devices {
+        #[command(flatten)]
+        start: StartArguments,
+        #[command(subcommand)]
+        command: DevicesCommand,
+    },
     /// List, download and remove the models.
+    Models {
+        #[command(flatten)]
+        start: StartArguments,
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+    /// Install, start and stop the daemon. Only on Windows, for now.
     #[command(subcommand)]
-    Models(ModelsCommand),
+    Service(ServiceCommand),
+}
+
+/// For the commands that start the daemon if it is not running.
+#[derive(Debug, Clone, Copy, Args)]
+pub struct StartArguments {
+    /// Fail if the daemon is not running, instead of starting it. Only on
+    /// Windows is it ever started.
+    #[arg(long, global = true)]
+    no_start: bool,
+}
+
+impl From<StartArguments> for Start {
+    fn from(arguments: StartArguments) -> Self {
+        if arguments.no_start {
+            Self::Never
+        } else {
+            Self::IfNeeded
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum ServiceCommand {
+    /// Start the daemon now and whenever this user logs in. Can be repeated,
+    /// for example after moving the programs.
+    Install,
+    /// Stop the daemon and do not start it at login any more. Configuration,
+    /// models and logs stay.
+    Uninstall,
+    /// Start the daemon, if it is not running.
+    Start,
+    /// Stop the daemon, if it is running. A session in progress ends with the
+    /// text dictated so far.
+    Stop,
+    /// Stop the daemon, if it is running, and start it.
+    Restart,
 }
 
 #[derive(Debug, Subcommand)]
@@ -117,6 +166,8 @@ pub struct ListenArguments {
     /// Leave the stop keyword in the text.
     #[arg(long)]
     keep_keyword: bool,
+    #[command(flatten)]
+    pub start: StartArguments,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]

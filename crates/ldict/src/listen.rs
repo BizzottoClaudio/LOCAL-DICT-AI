@@ -6,12 +6,12 @@ use ldict_proto::StopReason;
 use ldict_proto::{End, ErrorKind, ExitCode, ListenEvent, ListenRequest, Reply, Request};
 
 use crate::arguments::{ListenArguments, ListenFormat};
-use crate::link::{self, Failure};
+use crate::link::{self, Failure, Start};
 use crate::watch::Cancellation;
 use crate::{diagnose, output_failed, print};
 
 pub fn run(arguments: ListenArguments) -> ExitCode {
-    let format = arguments.format;
+    let (format, start) = (arguments.format, arguments.start.into());
     let request = ListenRequest::from(arguments);
     let cancellation = match Cancellation::watch() {
         Ok(cancellation) => cancellation,
@@ -22,7 +22,7 @@ pub fn run(arguments: ListenArguments) -> ExitCode {
     };
     // Nothing is read from the daemon while stdout is blocked: if it stays so,
     // the daemon notices that nobody is reading and cancels the session.
-    let outcome = converse(request, format, &cancellation).and_then(|end| {
+    let outcome = converse(request, start, format, &cancellation).and_then(|end| {
         finish(&end, format)?;
         Ok(end)
     });
@@ -43,11 +43,12 @@ pub fn run(arguments: ListenArguments) -> ExitCode {
 /// wrong with the daemon becomes an [`End`]; an error is about stdout.
 fn converse(
     request: ListenRequest,
+    start: Start,
     format: ListenFormat,
     cancellation: &Cancellation,
 ) -> io::Result<End> {
     let mut segments: Vec<String> = Vec::new();
-    let (mut replies, writer) = match link::send(&Request::Listen(request)) {
+    let (mut replies, writer) = match link::send(&Request::Listen(request), start) {
         Ok(link) => link,
         Err(failure) => return Ok(end(failure, &segments)),
     };
