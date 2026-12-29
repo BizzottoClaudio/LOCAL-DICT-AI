@@ -3,17 +3,20 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 use std::thread::JoinHandle;
 
 use ldict_engine::scripted::{
     DecodeStep, EngineCall, EngineLog, Gate, LoadStep, ManualClock, ScriptedEngine, ScriptedSource,
     ScriptedVad, SourceProbe, SourceStep,
 };
-use ldict_engine::{CancelToken, LoadError, Model, TranscribeError, VadError};
+use ldict_engine::{
+    AudioSink, CancelToken, Capture, LoadError, Model, OpenError, TranscribeError, VadError,
+};
 use ldict_ipc::memory::MemoryTransport;
 use ldict_ipc::{Connection, Transport};
 use ldict_proto::codec::{Decoder, encode};
-use ldict_proto::{ExitCode, ModelState, SessionId};
+use ldict_proto::{DeviceInfo, ExitCode, ModelState, SessionId};
 
 use super::*;
 
@@ -131,6 +134,11 @@ impl Running {
 
     fn cancel(&self) {
         let reply = self.request(&Request::Cancel { session_id: None }).next();
+        assert_eq!(reply, Some(Reply::Done));
+    }
+
+    fn stop_session(&self) {
+        let reply = self.request(&Request::Stop { session_id: None }).next();
         assert_eq!(reply, Some(Reply::Done));
     }
 
@@ -494,6 +502,181 @@ fn silent_connections_do_not_hold_the_shutdown() {
     let start = std::time::Instant::now();
     daemon.stop();
     assert!(start.elapsed() < SHUTDOWN_GRACE);
+}
+
+/// A microphone that is not in a hurry, or worse. It refuses to be opened
+/// before the previous capture is closed.
+struct Stubborn {
+    inner: ScriptedSource,
+    /// Calls to `open`, successful or not.
+    attempts: Arc<AtomicUsize>,
+    /// Holds the first opening.
+    opening: Option<Gate>,
+    /// What happens when the first capture is closed.
+    closing: Option<Closing>,
+}
+
+enum Closing {
+    Panics,
+    Waits(Gate),
+}
+
+struct StubbornCapture {
+    inner: Box<dyn Capture>,
+    closing: Option<Closing>,
+}
+
+impl Stubborn {
+    /// Every session hears one second of speech and a pause.
+    fn new() -> Self {
+        Self {
+            inner: ScriptedSource::new([audio(20)]),
+            attempts: Arc::default(),
+            opening: None,
+            closing: None,
+        }
+    }
+
+    /// A daemon with this microphone. The first session hears "testo
+    /// dettato", the second one the keyword.
+    fn start(self) -> Running {
+        Running::start(
+            Box::new(self),
+            Box::new(ScriptedVad::new(FRAME, &[(1.0, 10)])),
+            Box::new(ScriptedEngine::new([
+                DecodeStep::text("testo dettato"),
+                DecodeStep::text("fine dettatura"),
+            ])),
+            |_| (),
+        )
+    }
+}
+
+impl AudioSource for Stubborn {
+    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = self.opening.take() {
+            gate.wait(&CancelToken::new());
+        }
+        assert!(!self.inner.probe().is_open(), "two captures at once");
+        Ok(Box::new(StubbornCapture {
+            inner: self.inner.open(sink)?,
+            closing: self.closing.take(),
+        }))
+    }
+}
+
+impl Capture for StubbornCapture {
+    fn device(&self) -> &DeviceInfo {
+        self.inner.device()
+    }
+}
+
+impl Drop for StubbornCapture {
+    fn drop(&mut self) {
+        match &self.closing {
+            None => {}
+            // The device itself is closed all the same.
+            Some(Closing::Panics) => panic!("scripted panic"),
+            Some(Closing::Waits(gate)) => {
+                gate.wait(&CancelToken::new());
+            }
+        }
+    }
+}
+
+#[test]
+fn panic_while_closing_the_microphone_does_not_affect_the_next_session() {
+    for stops in [false, true] {
+        let microphone = Stubborn {
+            closing: Some(Closing::Panics),
+            ..Stubborn::new()
+        };
+        let daemon = microphone.start();
+        let mut client = daemon.listen();
+        client.segment();
+        if stops {
+            daemon.stop_session();
+            let (end, code) = client.end();
+            assert_eq!((&*end.text, code), ("testo dettato", ExitCode::Success));
+        } else {
+            daemon.cancel();
+            assert_eq!(client.end().1, ExitCode::Cancelled);
+        }
+        assert_eq!(daemon.listen().end().1, ExitCode::Success);
+        daemon.stop();
+    }
+}
+
+#[test]
+fn panic_while_closing_a_broken_microphone_does_not_affect_the_next_session() {
+    let fault = SourceStep::Fail(ldict_engine::AudioFault::DeviceLost);
+    let microphone = Stubborn {
+        inner: ScriptedSource::new([audio(20), fault]),
+        closing: Some(Closing::Panics),
+        ..Stubborn::new()
+    };
+    let daemon = microphone.start();
+    let (end, code) = daemon.listen().end();
+    assert_eq!((&*end.text, code), ("testo dettato", ExitCode::AudioFault));
+    // The keyword of the second session comes before its fault, or after.
+    let (end, _) = daemon.listen().end();
+    assert_eq!(end.text, "");
+    assert!(matches!(end.reason, StopReason::Keyword { .. }), "{end:?}");
+    daemon.stop();
+}
+
+#[test]
+fn slow_closing_of_the_microphone_holds_the_next_opening_but_not_the_text() {
+    let gate = Gate::new();
+    let microphone = Stubborn {
+        closing: Some(Closing::Waits(gate.clone())),
+        ..Stubborn::new()
+    };
+    let (probe, attempts) = (microphone.inner.probe(), microphone.attempts.clone());
+    let daemon = microphone.start();
+    let mut client = daemon.listen();
+    client.segment();
+    daemon.stop_session();
+    let (end, code) = client.end();
+    assert_eq!((&*end.text, code), ("testo dettato", ExitCode::Success));
+
+    let mut next = daemon.listen();
+    assert_eq!(next.next(), Some(Reply::Event(ListenEvent::ModelReady)));
+    // Accepted, but the first microphone is still closing.
+    assert!(probe.is_open());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    gate.open();
+    assert_eq!(next.end().1, ExitCode::Success);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    daemon.stop();
+}
+
+#[test]
+fn session_cancelled_before_the_opening_does_not_open_the_microphone() {
+    let gate = Gate::new();
+    let microphone = Stubborn {
+        opening: Some(gate.clone()),
+        ..Stubborn::new()
+    };
+    let attempts = microphone.attempts.clone();
+    let daemon = microphone.start();
+    let first = daemon.listen();
+    eventually(|| attempts.load(Ordering::SeqCst) == 1);
+    daemon.cancel();
+    assert_eq!(first.end().1, ExitCode::Cancelled);
+    // Its turn to open never comes before the cancellation.
+    let second = daemon.listen();
+    daemon.status();
+    daemon.cancel();
+    assert_eq!(second.end().1, ExitCode::Cancelled);
+
+    let mut third = daemon.listen();
+    gate.open();
+    third.segment();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    daemon.cancel();
+    daemon.stop();
 }
 
 /// Asserts that the session was refused as never started, because of the

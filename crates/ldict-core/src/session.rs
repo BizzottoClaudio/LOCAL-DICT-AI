@@ -223,7 +223,8 @@ pub enum Input {
         /// Silence before it, copied into the event.
         gap_ms: u64,
     },
-    /// Capture ended after [`Effect::StopCapture`]. Sent after the last
+    /// Capture ended after [`Effect::StopCapture`]: no more audio will be
+    /// used, although the device may still be closing. Sent after the last
     /// `SegmentClosed`.
     AudioClosed {
         /// Run it belongs to.
@@ -317,8 +318,9 @@ pub enum Effect {
         /// The new run.
         run: RunId,
     },
-    /// Close the microphone, close the open segment, then report
-    /// `AudioClosed`.
+    /// End the capture, close the open segment and report `AudioClosed`; only
+    /// then close the microphone, because that may block. The next `OpenAudio`
+    /// waits for it.
     StopCapture {
         /// The current run.
         run: RunId,
