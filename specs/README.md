@@ -36,6 +36,7 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 13 GPU, lingua e vocabolario | PC-HOME | 12 | integrata |
 | 14 scelta del microfono | PC-HOME | 10, 13 | integrata |
 | 15 servizio Windows e avvio automatico | PC-HOME | 12, 14 | integrata; `service install` reale da provare, Defender può bloccarlo |
-| 16 servizio macOS e avvio automatico | Mac | 15 | in corso |
+| 16 servizio macOS e avvio automatico | Mac | 15 | integrata; mancano le prove dell'utente in `docs/macos.md` |
 | 17 idle unload, silenzio finale, stdin | PC-HOME | 15 | integrata |
 | 18 consegna su Windows e pagina per le applicazioni | PC-HOME | 17 | in corso |
+| 19 `ldict doctor` | Mac | 16, 17 | in corso |
