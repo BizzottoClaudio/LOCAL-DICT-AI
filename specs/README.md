@@ -14,6 +14,8 @@ Per la CI: `GH_TOKEN=$(gh auth token -u BizzottoClaudio) gh …`, senza cambiare
 
 Il resoconto finale contiene: branch e SHA, comandi di verifica con esito, deviazioni dal piano, che cosa non è stato verificato.
 
+I test che caricano lavori veri in launchd girano solo in CI, mai sul Mac dell'utente: `launchctl bootout gui/<uid>/` senza etichetta chiude l'intera sessione con tutte le applicazioni, ed è successo il 29/12/2026.
+
 Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi. Il codice e i commit sono in inglese, i documenti in italiano.
 
 ## Stato
@@ -39,4 +41,4 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 16 servizio macOS e avvio automatico | Mac | 15 | integrata; mancano le prove dell'utente in `docs/macos.md` |
 | 17 idle unload, silenzio finale, stdin | PC-HOME | 15 | integrata |
 | 18 consegna su Windows e pagina per le applicazioni | PC-HOME | 17 | integrata; installazione reale da provare |
-| 19 `ldict doctor` | Mac | 16, 17 | in corso |
+| 19 `ldict doctor` | Mac | 16, 17 | integrata; mancano le prove dell'utente |

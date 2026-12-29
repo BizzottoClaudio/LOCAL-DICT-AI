@@ -150,7 +150,8 @@ swap_bundle() {
 
 unload() {
     loaded "$1" || return 0
-    launchctl bootout "$DOMAIN/$1" || true
+    # Without a label it would close the whole session of the user.
+    launchctl bootout "$DOMAIN/${1:?}" || true
     wait_until 20 unloaded "$1" || die "launchd does not let go of $1"
 }
 
