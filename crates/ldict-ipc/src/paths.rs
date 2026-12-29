@@ -40,6 +40,11 @@ impl Paths {
         Self::resolve(|name| std::env::var_os(name))
     }
 
+    /// The log of the daemon.
+    pub fn log_file(&self) -> PathBuf {
+        self.logs.join("ldictd.log")
+    }
+
     /// The paths for an environment.
     ///
     /// | | macOS | Windows | `LDICT_HOME` |

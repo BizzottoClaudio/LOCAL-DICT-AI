@@ -3,11 +3,11 @@
 use ldict_proto::{ExitCode, InputDevice, Reply, Request};
 
 use crate::arguments::DevicesCommand;
-use crate::link::Failure;
+use crate::link::{Failure, Start};
 use crate::{ask, fail, print_report};
 
-pub fn run(DevicesCommand::List { format }: DevicesCommand) -> ExitCode {
-    match ask(&Request::ListDevices) {
+pub fn run(DevicesCommand::List { format }: DevicesCommand, start: Start) -> ExitCode {
+    match ask(&Request::ListDevices, start) {
         Ok(Reply::Devices(devices)) => print_report(&devices, format, |devices| table(devices)),
         Ok(_) => fail(&Failure::unexpected_reply()),
         Err(failure) => fail(&failure),

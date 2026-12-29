@@ -272,7 +272,8 @@ impl Home {
         fs::read_to_string(self.path().join("logs").join("ldictd.log")).unwrap()
     }
 
-    fn command(&self, program: &Path) -> Command {
+    /// A program that uses this directory.
+    pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
         command.env("LDICT_HOME", self.path());
         command.env_remove("LDICT_LOG");

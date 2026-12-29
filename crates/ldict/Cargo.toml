@@ -21,5 +21,8 @@ serde_json.workspace = true
 [target."cfg(unix)".dependencies]
 rustix = { workspace = true, features = ["event", "fs"] }
 
+[target."cfg(windows)".dependencies]
+windows-registry = "0.101"
+
 [dev-dependencies]
 tempfile.workspace = true
