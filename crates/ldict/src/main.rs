@@ -14,12 +14,14 @@ mod watch;
 
 use std::fmt::Display;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use clap::Parser;
+use ldict_ipc::paths::Paths;
 use ldict_proto::{ErrorKind, ExitCode, ModelState, Reply, Request, SessionId, StatusReport};
 use serde::Serialize;
 
-use arguments::{Arguments, Command, ReportFormat};
+use arguments::{Arguments, Command, PathCommand, ReportFormat};
 use link::{Failure, Start};
 
 fn main() -> std::process::ExitCode {
@@ -38,6 +40,8 @@ fn main() -> std::process::ExitCode {
         Command::Devices { start, command } => devices::run(command, start.into()),
         Command::Models { start, command } => models::run(command, start.into()),
         Command::Service(command) => service::run(command),
+        Command::Config(PathCommand::Path) => print_path(|paths| paths.config),
+        Command::Logs(PathCommand::Path) => print_path(|paths| paths.log_file()),
         Command::Doctor { format } => doctor::run(format),
     };
     code.into()
@@ -94,6 +98,16 @@ fn print_report<T: Serialize>(
     match print(&text) {
         Ok(()) => ExitCode::Success,
         Err(error) => output_failed(&error),
+    }
+}
+
+fn print_path(choose: impl FnOnce(Paths) -> PathBuf) -> ExitCode {
+    match link::paths() {
+        Ok(paths) => match print(&choose(paths).display().to_string()) {
+            Ok(()) => ExitCode::Success,
+            Err(error) => output_failed(&error),
+        },
+        Err(failure) => fail(&failure),
     }
 }
 

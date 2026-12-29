@@ -141,6 +141,7 @@ ldict doctor [--format text|json]
 - `--vocabulary` passa al modello i termini tecnici da preferire; si somma a `vocabulary` in configurazione, con i termini della riga di comando per primi. Al massimo 100 termini in tutto, di 50 caratteri, senza `<`, `>`, `[`, `]`, che nei modelli delimitano i token di controllo: altrimenti exit 2. Un modello che non lo supporta lo ignora e lo dice su stderr; quelli del catalogo lo supportano tutti.
 - `gpu` in configurazione: assente, scelta automatica con ripiego su CPU; `"off"`, CPU; altrimenti il nome della GPU, e se non esiste exit 6 con l'elenco di quelle disponibili.
 - `devices list` scrive una riga per dispositivo, con il nome, l'id e `*` accanto al predefinito; con `--format json` un array di oggetti `{"id", "name", "default"}`, vuoto se non c'è alcun microfono.
+- `config path` e `logs path` scrivono il percorso del file, anche se non esiste ancora, senza contattare il daemon.
 - I comandi di interrogazione (`status`, `devices list`, `models list`, `doctor`, avanzamento di `pull`) accettano `--format json`. Quello di `pull` è un oggetto per riga su stdout; in formato testo l'avanzamento va su stderr.
 - `--model` e `model` in configurazione: un valore uguale a un id del catalogo è un id, ogni altro valore è un percorso. Un modello non scaricato dà exit 6 con il comando `pull` da eseguire: nessun comando scarica da sé.
 - `models pull` riprende un download interrotto e verifica un modello già presente. Ctrl+C o la chiusura della connessione lo annullano; un client che non legge l'avanzamento no.

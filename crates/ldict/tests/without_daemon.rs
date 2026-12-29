@@ -48,6 +48,19 @@ fn segment(text: &str) -> Vec<u8> {
 }
 
 #[test]
+fn paths_are_printed_even_if_nothing_is_there() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().join("è vuota");
+    for (command, file) in [("config", "config.toml"), ("logs", "logs/ldictd.log")] {
+        let path: std::path::PathBuf = home.join(file).components().collect();
+        let output = ldict(&home, &[command, "path"]);
+        assert_output(&output, 0, &format!("{}\n", path.display()));
+        assert_output(&ldict(&home, &[command]), 2, "");
+    }
+    assert!(!home.exists());
+}
+
+#[test]
 fn usage_errors_exit_2_with_nothing_on_stdout() {
     let home = tempfile::tempdir().unwrap();
     for arguments in [
