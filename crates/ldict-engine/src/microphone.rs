@@ -329,8 +329,8 @@ mod tests {
         let (_never, forever) = mpsc::channel::<()>();
         let error = within(Duration::ZERO, move || forever.recv()).unwrap_err();
         assert!(error.to_string().contains("does not answer"), "{error}");
-        let failed = within(Duration::from_secs(20), || panic!("scripted panic"));
-        assert!(failed.map(|()| ()).is_err());
+        let failed: Result<(), _> = within(Duration::from_secs(20), || panic!("scripted panic"));
+        failed.unwrap_err();
     }
 
     #[cfg(feature = "fake-microphone")]
