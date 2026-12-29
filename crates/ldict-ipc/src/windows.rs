@@ -1,6 +1,7 @@
 //! Windows named pipe.
 
 use std::io::{self, Read, Write};
+use std::os::windows::io::AsHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -156,6 +157,16 @@ impl Transport for PipeTransport {
             sys::wait_for_instance(&self.name, left.min(LIVENESS_CHECK));
         }
     }
+}
+
+/// Whether nobody can read any more what is written to `output`: the standard
+/// output of a process, for example. `None` if it is not a pipe, anonymous or
+/// named, or if the system does not tell.
+///
+/// Nothing is written, so a reader that is there does not notice. If another
+/// thread is blocked writing to `output`, waits for it.
+pub fn reader_is_gone(output: impl AsHandle) -> Option<bool> {
+    sys::peer_is_gone(output.as_handle())
 }
 
 struct PipeListener {

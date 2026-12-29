@@ -90,7 +90,10 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 - `ready_emitted_on_first_chunk_not_on_model_load`; `speech_during_model_load_is_transcribed`; `slow_first_chunk_delays_ready`.
 - `permission_not_determined_exits_5_without_opening`.
 - `blocked_client_is_cancelled_after_write_timeout_and_audio_keeps_flowing`.
-- `stdout_closed_by_consumer_is_silent_cancel`.
+- `stdout_closed_by_consumer_is_silent_cancel`, anche senza eventi in arrivo; `ctrl_c_cancels_and_exits_130` (su Windows con Ctrl+Break, che passa dallo stesso gestore).
+- `stop_in_the_middle_of_a_sentence_returns_it`; `session_cancelled_before_the_opening_does_not_open_the_microphone`.
+- `slow_closing_of_the_microphone_holds_the_next_opening_but_not_the_text`; `audio_is_freed_as_soon_as_no_segment_can_need_it`.
+- Arresto: `listen_that_arrives_during_the_shutdown_is_refused_as_not_started` e `clients_in_the_queue_at_the_shutdown_get_an_answer` (exit 3); la sessione in corso termina con exit 70 e testo parziale.
 
 ### Iniezione di guasti
 
@@ -99,6 +102,7 @@ Binari veri, motore e sorgente a copione, socket e pipe reali.
 | Device perso | Al campione N | Exit 8 con testo parziale, microfono chiuso, daemon riutilizzabile |
 | Stallo della sorgente | A sessione aperta | Errore entro la soglia |
 | Permesso negato | All'apertura | Exit 5 |
+| Panico della sorgente | Alla chiusura del microfono | Testo restituito, sessione successiva regolare |
 | Motore che si blocca | In decodifica | `cancel` torna entro un tempo limite misurato |
 | Motore che va in errore o in panico | Sul segmento N | I segmenti prima di N arrivano al chiamante |
 | Caricamento del modello fallito | All'avvio della sessione | Exit 6 |

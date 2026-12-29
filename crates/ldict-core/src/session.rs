@@ -21,7 +21,8 @@
 //! ```
 //!
 //! - `Listen` while a session exists, draining included, is refused with
-//!   [`ErrorKind::Busy`].
+//!   [`ErrorKind::Busy`]; after `Shutdown`, with
+//!   [`ErrorKind::DaemonUnreachable`].
 //! - Capture and model load start together; `Decode` effects are held back
 //!   until the model is loaded.
 //! - The first cause of a stop is the reported one, with two exceptions. A
@@ -222,7 +223,8 @@ pub enum Input {
         /// Silence before it, copied into the event.
         gap_ms: u64,
     },
-    /// Capture ended after [`Effect::StopCapture`]. Sent after the last
+    /// Capture ended after [`Effect::StopCapture`]: no more audio will be
+    /// used, although the device may still be closing. Sent after the last
     /// `SegmentClosed`.
     AudioClosed {
         /// Run it belongs to.
@@ -285,8 +287,9 @@ pub enum Input {
     },
 
     /// The daemon is shutting down. Ends the session with
-    /// [`ErrorKind::Internal`] and its partial text; later `Listen` inputs are
-    /// refused in the same way.
+    /// [`ErrorKind::Internal`] and its partial text. Later `Listen` inputs are
+    /// refused with [`ErrorKind::DaemonUnreachable`]: for them nothing was
+    /// started, and the caller can try again.
     Shutdown,
 }
 
@@ -315,8 +318,9 @@ pub enum Effect {
         /// The new run.
         run: RunId,
     },
-    /// Close the microphone, close the open segment, then report
-    /// `AudioClosed`.
+    /// End the capture, close the open segment and report `AudioClosed`; only
+    /// then close the microphone, because that may block. The next `OpenAudio`
+    /// waits for it.
     StopCapture {
         /// The current run.
         run: RunId,
@@ -530,7 +534,7 @@ impl Machine {
             }
 
             Input::Shutdown => {
-                self.finish(shutting_down(), fx);
+                self.finish(shutting_down(ErrorKind::Internal), fx);
                 if let State::Idle(model) = &mut self.state {
                     self.state = State::ShuttingDown(mem::take(model));
                 }
@@ -569,7 +573,7 @@ impl Machine {
                 return;
             }
             State::Active(_) => error(ErrorKind::Busy, "another session is in progress".into()),
-            State::ShuttingDown(_) => shutting_down(),
+            State::ShuttingDown(_) => shutting_down(ErrorKind::DaemonUnreachable),
         };
         fx.push(end(listen.client, String::new(), refusal));
     }
@@ -743,6 +747,7 @@ fn cancelled(message: &str) -> StopReason {
     error(ErrorKind::Cancelled, message.into())
 }
 
-fn shutting_down() -> StopReason {
-    error(ErrorKind::Internal, "the daemon is shutting down".into())
+/// The kind tells a session that was interrupted from one that never started.
+fn shutting_down(error_kind: ErrorKind) -> StopReason {
+    error(error_kind, "the daemon is shutting down".into())
 }

@@ -137,14 +137,14 @@ Eventi di `listen --format jsonl`:
 | 0 | Sessione conclusa | Sì (vuoto solo se è stata detta soltanto la keyword) |
 | 1 | Nessun testo: testo finale vuoto e stop non dovuto a keyword | No |
 | 2 | Uso errato | No |
-| 3 | Daemon irraggiungibile o protocollo non allineato: non è partito nulla, si può ritentare | No |
+| 3 | Daemon irraggiungibile o in chiusura, o protocollo non allineato: non è partito nulla, si può ritentare | No |
 | 4 | Occupato | No |
 | 5 | Microfono negato, non ancora autorizzato o assente | No |
 | 6 | Modello non disponibile (non scaricato o non caricabile) | No |
 | 7 | Troncato alla durata massima | Sì, parziale |
 | 8 | Guasto audio a sessione aperta | Sì, parziale |
 | 9 | `stop` o `cancel` senza sessione corrispondente | No |
-| 70 | Errore interno, compreso il daemon che muore a sessione aperta | Sì, parziale |
+| 70 | Errore interno, compreso il daemon che muore o si chiude a sessione aperta | Sì, parziale |
 | 130 | Annullato | No |
 
 ## Modelli

@@ -97,8 +97,10 @@ impl AudioWorker {
                 }
                 AudioCommand::Stop { run } => self.stop(run),
                 AudioCommand::Release { run } => {
-                    if self.is_recording(run) {
-                        self.recording = None;
+                    if self.is_recording(run)
+                        && let Some(recording) = self.recording.take()
+                    {
+                        recording.close_device();
                     }
                 }
             }
@@ -176,18 +178,20 @@ impl AudioWorker {
             recording.finish(&self.report);
             let run = recording.run;
             self.report.send(Input::AudioFailed { run, message });
+            recording.close_device();
         }
     }
 
     /// Without a recording there is nothing to do: whatever ended it has
-    /// already been reported.
+    /// already been reported. Here too the device is closed last: the text
+    /// must not wait for it.
     fn stop(&mut self, run: RunId) {
         if self.is_recording(run)
             && let Some(mut recording) = self.recording.take()
         {
             recording.finish(&self.report);
-            drop(recording);
             self.report.send(Input::AudioClosed { run });
+            recording.close_device();
         }
     }
 }
@@ -220,6 +224,13 @@ impl Recording {
             captured_samples: self.audio.end(),
         });
         Ok(())
+    }
+
+    /// Until it returns this thread opens no other microphone. A panic must
+    /// not end the thread: every later session would wait for it forever.
+    fn close_device(self) {
+        // Logged by the panic hook; there is nothing left to save.
+        let _ = contain(|| drop(self));
     }
 
     /// Closes the segment left open by the end of the audio.
@@ -281,7 +292,62 @@ impl Audio {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
+    use ldict_core::matcher::StopMatcher;
+    use ldict_engine::scripted::{ScriptedSource, ScriptedVad};
+
     use super::*;
+
+    #[test]
+    fn audio_is_freed_as_soon_as_no_segment_can_need_it() {
+        const BLOCK: usize = 480;
+        /// The segment after a minute of silence: three seconds, in frames.
+        const SPEECH: usize = 300;
+        let silence = 60 * 100;
+        let vad = ScriptedVad::new(160, &[(0.0, silence), (1.0, SPEECH)]);
+        let (inbox, _messages) = mpsc::channel();
+        let (queue, _commands) = mpsc::channel();
+        let mut worker = AudioWorker::new(
+            Box::new(ScriptedSource::new([])),
+            Box::new(vad),
+            SegmenterConfig::new(160),
+            inbox,
+        );
+        let matcher = StopMatcher::new(&[], false).unwrap();
+        let (run, data) = (RunId(0), Arc::new(RunData::new(matcher)));
+        worker.open(run, data.clone(), queue);
+
+        // Every sample tells its own position.
+        let mut captured = 0;
+        let mut capture = |worker: &mut AudioWorker, frames: usize| {
+            for _ in 0..frames * 160 / BLOCK {
+                let block: Vec<f32> = (captured..captured + BLOCK).map(|n| n as f32).collect();
+                captured += BLOCK;
+                worker.captured(run, &block);
+                let kept = worker.recording.as_ref().unwrap().audio.samples.len();
+                // The pre-roll, or the open segment with its pre-roll and
+                // closing silence.
+                let needed = if captured <= silence * 160 {
+                    30
+                } else {
+                    30 + SPEECH + 60
+                };
+                assert!(kept <= needed * 160 + BLOCK, "{kept} at {captured}");
+            }
+        };
+        capture(&mut worker, silence);
+        capture(&mut worker, SPEECH + 90);
+        let segment = data.take(SegmentId(0)).unwrap();
+        assert_eq!(segment.len(), (30 + SPEECH + 60) * 160);
+        assert_eq!(segment[0], ((silence - 30) * 160) as f32);
+        assert!(segment.is_sorted());
+
+        // Another minute: also what was in the segment is gone.
+        capture(&mut worker, silence);
+        let kept = worker.recording.as_ref().unwrap().audio.samples.len();
+        assert!(kept <= 30 * 160 + BLOCK, "{kept}");
+    }
 
     #[test]
     fn audio_keeps_its_positions_while_it_is_freed() {

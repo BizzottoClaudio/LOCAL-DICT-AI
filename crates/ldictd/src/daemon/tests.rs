@@ -3,17 +3,20 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 use std::thread::JoinHandle;
 
 use ldict_engine::scripted::{
     DecodeStep, EngineCall, EngineLog, Gate, LoadStep, ManualClock, ScriptedEngine, ScriptedSource,
     ScriptedVad, SourceProbe, SourceStep,
 };
-use ldict_engine::{CancelToken, LoadError, Model, TranscribeError, VadError};
+use ldict_engine::{
+    AudioSink, CancelToken, Capture, LoadError, Model, OpenError, TranscribeError, VadError,
+};
 use ldict_ipc::memory::MemoryTransport;
 use ldict_ipc::{Connection, Transport};
 use ldict_proto::codec::{Decoder, encode};
-use ldict_proto::{ExitCode, ModelState, SessionId};
+use ldict_proto::{DeviceInfo, ExitCode, ModelState, SessionId};
 
 use super::*;
 
@@ -24,6 +27,9 @@ const MODEL: &str = if cfg!(windows) {
 } else {
     "/model.gguf"
 };
+
+/// Only bounds how long a broken test takes to fail.
+const DEADLINE: Duration = Duration::from_secs(10);
 
 /// Frames of audio.
 fn audio(frames: usize) -> SourceStep {
@@ -54,6 +60,16 @@ impl Running {
         engine: Box<dyn Engine>,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
+        Self::start_on(|listener| listener, source, vad, engine, adjust)
+    }
+
+    fn start_on(
+        listener: impl FnOnce(Box<dyn Listener>) -> Box<dyn Listener>,
+        source: Box<dyn AudioSource>,
+        vad: Box<dyn Vad>,
+        engine: Box<dyn Engine>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let clock = Arc::new(ManualClock::new());
         let mut settings = Settings {
             session: SessionConfig::default(),
@@ -71,15 +87,12 @@ impl Running {
             clock: clock.clone(),
         };
         let transport = MemoryTransport::with_capacity(512);
-        let listener = transport.bind().unwrap();
+        let listener = listener(transport.bind().unwrap());
         let daemon = Daemon::new(backends, settings);
         let shutdown = daemon.shutdown_handle();
         let waker = transport.clone();
-        let thread = thread::spawn(move || {
-            daemon.run(listener, || {
-                let _ = waker.connect(Duration::ZERO);
-            })
-        });
+        let thread =
+            thread::spawn(move || daemon.run(listener, || waker.connect(Duration::ZERO).ok()));
         Self {
             transport,
             shutdown,
@@ -89,13 +102,13 @@ impl Running {
     }
 
     fn send(&self, line: &[u8]) -> Client {
-        let mut connection = self.transport.connect(Duration::ZERO).unwrap();
-        connection.writer.write_all(line).unwrap();
-        Client {
-            connection,
+        let mut client = Client {
+            connection: self.transport.connect(Duration::ZERO).unwrap(),
             decoder: Decoder::new(),
             pending: Vec::new().into_iter(),
-        }
+        };
+        client.send(line);
+        client
     }
 
     fn request(&self, request: &Request) -> Client {
@@ -107,15 +120,7 @@ impl Running {
     }
 
     fn listen_with(&self, adjust: impl FnOnce(&mut ListenRequest)) -> Client {
-        let mut request = ListenRequest {
-            session_id: SessionId("test".into()),
-            client_pid: 7,
-            stop_keywords: vec!["fine dettatura".into()],
-            keep_keyword: false,
-            model: None,
-            max_duration_ms: None,
-            no_speech_timeout_ms: None,
-        };
+        let mut request = listen_request();
         adjust(&mut request);
         self.request(&Request::Listen(request))
     }
@@ -132,9 +137,26 @@ impl Running {
         assert_eq!(reply, Some(Reply::Done));
     }
 
+    fn stop_session(&self) {
+        let reply = self.request(&Request::Stop { session_id: None }).next();
+        assert_eq!(reply, Some(Reply::Done));
+    }
+
     fn stop(self) {
         self.shutdown.shut_down();
         self.thread.join().unwrap().unwrap();
+    }
+}
+
+fn listen_request() -> ListenRequest {
+    ListenRequest {
+        session_id: SessionId("test".into()),
+        client_pid: 7,
+        stop_keywords: vec!["fine dettatura".into()],
+        keep_keyword: false,
+        model: None,
+        max_duration_ms: None,
+        no_speech_timeout_ms: None,
     }
 }
 
@@ -164,10 +186,23 @@ impl Iterator for Client {
 }
 
 impl Client {
+    fn send(&mut self, line: &[u8]) {
+        self.connection.writer.write_all(line).unwrap();
+    }
+
+    /// Reads up to the first segment, included.
+    fn segment(&mut self) {
+        self.find(|reply| matches!(reply, Reply::Event(ListenEvent::Segment { .. })))
+            .expect("a segment");
+    }
+
     /// The final event, and the exit code it leads to.
     fn end(self) -> (End, ExitCode) {
-        let Some(Reply::Event(ListenEvent::End(end))) = self.last() else {
-            panic!("the session has no end");
+        let (last, received) = mpsc::channel();
+        thread::spawn(move || last.send(self.last()));
+        let last = received.recv_timeout(DEADLINE).expect("an answer in time");
+        let Some(Reply::Event(ListenEvent::End(end))) = last else {
+            panic!("the session has no end: {last:?}");
         };
         let code = end.exit_code();
         (end, code)
@@ -447,10 +482,7 @@ fn shutdown_returns_the_partial_text_and_closes_everything() {
     let engine = ScriptedEngine::new([DecodeStep::text("prima parte")]);
     let (daemon, microphone, log) = Running::dictating(engine, &[SourceStep::Wait(gate)]);
     let mut client = daemon.listen();
-    client
-        .by_ref()
-        .find(|reply| matches!(reply, Reply::Event(ListenEvent::Segment { .. })))
-        .unwrap();
+    client.segment();
     let transport = daemon.transport.clone();
     daemon.stop();
 
@@ -470,4 +502,268 @@ fn silent_connections_do_not_hold_the_shutdown() {
     let start = std::time::Instant::now();
     daemon.stop();
     assert!(start.elapsed() < SHUTDOWN_GRACE);
+}
+
+/// A microphone that is not in a hurry, or worse. It refuses to be opened
+/// before the previous capture is closed.
+struct Stubborn {
+    inner: ScriptedSource,
+    /// Calls to `open`, successful or not.
+    attempts: Arc<AtomicUsize>,
+    /// Holds the first opening.
+    opening: Option<Gate>,
+    /// What happens when the first capture is closed.
+    closing: Option<Closing>,
+}
+
+enum Closing {
+    Panics,
+    Waits(Gate),
+}
+
+struct StubbornCapture {
+    inner: Box<dyn Capture>,
+    closing: Option<Closing>,
+}
+
+impl Stubborn {
+    /// Every session hears one second of speech and a pause.
+    fn new() -> Self {
+        Self {
+            inner: ScriptedSource::new([audio(20)]),
+            attempts: Arc::default(),
+            opening: None,
+            closing: None,
+        }
+    }
+
+    /// A daemon with this microphone. The first session hears "testo
+    /// dettato", the second one the keyword.
+    fn start(self) -> Running {
+        Running::start(
+            Box::new(self),
+            Box::new(ScriptedVad::new(FRAME, &[(1.0, 10)])),
+            Box::new(ScriptedEngine::new([
+                DecodeStep::text("testo dettato"),
+                DecodeStep::text("fine dettatura"),
+            ])),
+            |_| (),
+        )
+    }
+}
+
+impl AudioSource for Stubborn {
+    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = self.opening.take() {
+            gate.wait(&CancelToken::new());
+        }
+        assert!(!self.inner.probe().is_open(), "two captures at once");
+        Ok(Box::new(StubbornCapture {
+            inner: self.inner.open(sink)?,
+            closing: self.closing.take(),
+        }))
+    }
+}
+
+impl Capture for StubbornCapture {
+    fn device(&self) -> &DeviceInfo {
+        self.inner.device()
+    }
+}
+
+impl Drop for StubbornCapture {
+    fn drop(&mut self) {
+        match &self.closing {
+            None => {}
+            // The device itself is closed all the same.
+            Some(Closing::Panics) => panic!("scripted panic"),
+            Some(Closing::Waits(gate)) => {
+                gate.wait(&CancelToken::new());
+            }
+        }
+    }
+}
+
+#[test]
+fn panic_while_closing_the_microphone_does_not_affect_the_next_session() {
+    for stops in [false, true] {
+        let microphone = Stubborn {
+            closing: Some(Closing::Panics),
+            ..Stubborn::new()
+        };
+        let daemon = microphone.start();
+        let mut client = daemon.listen();
+        client.segment();
+        if stops {
+            daemon.stop_session();
+            let (end, code) = client.end();
+            assert_eq!((&*end.text, code), ("testo dettato", ExitCode::Success));
+        } else {
+            daemon.cancel();
+            assert_eq!(client.end().1, ExitCode::Cancelled);
+        }
+        assert_eq!(daemon.listen().end().1, ExitCode::Success);
+        daemon.stop();
+    }
+}
+
+#[test]
+fn panic_while_closing_a_broken_microphone_does_not_affect_the_next_session() {
+    let fault = SourceStep::Fail(ldict_engine::AudioFault::DeviceLost);
+    let microphone = Stubborn {
+        inner: ScriptedSource::new([audio(20), fault]),
+        closing: Some(Closing::Panics),
+        ..Stubborn::new()
+    };
+    let daemon = microphone.start();
+    let (end, code) = daemon.listen().end();
+    assert_eq!((&*end.text, code), ("testo dettato", ExitCode::AudioFault));
+    // The keyword of the second session comes before its fault, or after.
+    let (end, _) = daemon.listen().end();
+    assert_eq!(end.text, "");
+    assert!(matches!(end.reason, StopReason::Keyword { .. }), "{end:?}");
+    daemon.stop();
+}
+
+#[test]
+fn slow_closing_of_the_microphone_holds_the_next_opening_but_not_the_text() {
+    let gate = Gate::new();
+    let microphone = Stubborn {
+        closing: Some(Closing::Waits(gate.clone())),
+        ..Stubborn::new()
+    };
+    let (probe, attempts) = (microphone.inner.probe(), microphone.attempts.clone());
+    let daemon = microphone.start();
+    let mut client = daemon.listen();
+    client.segment();
+    daemon.stop_session();
+    let (end, code) = client.end();
+    assert_eq!((&*end.text, code), ("testo dettato", ExitCode::Success));
+
+    let mut next = daemon.listen();
+    assert_eq!(next.next(), Some(Reply::Event(ListenEvent::ModelReady)));
+    // Accepted, but the first microphone is still closing.
+    assert!(probe.is_open());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    gate.open();
+    assert_eq!(next.end().1, ExitCode::Success);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    daemon.stop();
+}
+
+#[test]
+fn session_cancelled_before_the_opening_does_not_open_the_microphone() {
+    let gate = Gate::new();
+    let microphone = Stubborn {
+        opening: Some(gate.clone()),
+        ..Stubborn::new()
+    };
+    let attempts = microphone.attempts.clone();
+    let daemon = microphone.start();
+    let first = daemon.listen();
+    eventually(|| attempts.load(Ordering::SeqCst) == 1);
+    daemon.cancel();
+    assert_eq!(first.end().1, ExitCode::Cancelled);
+    // Its turn to open never comes before the cancellation.
+    let second = daemon.listen();
+    daemon.status();
+    daemon.cancel();
+    assert_eq!(second.end().1, ExitCode::Cancelled);
+
+    let mut third = daemon.listen();
+    gate.open();
+    third.segment();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    daemon.cancel();
+    daemon.stop();
+}
+
+/// Asserts that the session was refused as never started, because of the
+/// shutdown.
+fn assert_unavailable(client: Client) {
+    let (end, code) = client.end();
+    let StopReason::Error { error_kind, .. } = end.reason else {
+        panic!("not an error: {end:?}");
+    };
+    assert_eq!(error_kind, ErrorKind::DaemonUnreachable);
+    assert_eq!((&*end.text, code), ("", ExitCode::Unavailable));
+}
+
+/// A daemon with a session in progress, whose end tells that the shutdown has
+/// begun.
+fn with_a_session(
+    listener: impl FnOnce(Box<dyn Listener>) -> Box<dyn Listener>,
+) -> (Running, Client) {
+    let daemon = Running::start_on(
+        listener,
+        Box::new(ScriptedSource::new([audio(20)])),
+        Box::new(ScriptedVad::new(FRAME, &[(1.0, 10)])),
+        Box::new(ScriptedEngine::new([DecodeStep::text("prima parte")])),
+        |_| (),
+    );
+    let mut client = daemon.listen();
+    client.segment();
+    (daemon, client)
+}
+
+fn assert_interrupted(client: Client) {
+    let (end, code) = client.end();
+    assert_eq!((&*end.text, code), ("prima parte", ExitCode::Internal));
+}
+
+#[test]
+fn listen_that_arrives_during_the_shutdown_is_refused_as_not_started() {
+    let (daemon, session) = with_a_session(|listener| listener);
+    let mut late = daemon.send(b"");
+    // Accepted after the other: now both are.
+    daemon.status();
+    daemon.shutdown.shut_down();
+    assert_interrupted(session);
+    late.send(&encode(&Request::Listen(listen_request())));
+    assert_unavailable(late);
+    daemon.stop();
+}
+
+/// Hands over its next client only when the gate opens, if it is held.
+struct Slow {
+    inner: Box<dyn Listener>,
+    held: Arc<AtomicBool>,
+    gate: Gate,
+}
+
+impl Listener for Slow {
+    fn accept(&mut self) -> io::Result<Connection> {
+        let connection = self.inner.accept()?;
+        if self.held.load(Ordering::SeqCst) {
+            self.gate.wait(&CancelToken::new());
+        }
+        Ok(connection)
+    }
+}
+
+#[test]
+fn clients_in_the_queue_at_the_shutdown_get_an_answer() {
+    let (held, gate) = (Arc::new(AtomicBool::new(false)), Gate::new());
+    let (held_, gate_) = (held.clone(), gate.clone());
+    let (daemon, session) = with_a_session(|inner| {
+        Box::new(Slow {
+            inner,
+            held: held_,
+            gate: gate_,
+        })
+    });
+    held.store(true, Ordering::SeqCst);
+    let queued: Vec<Client> = (0..5).map(|_| daemon.listen()).collect();
+    let status = daemon.request(&Request::Status);
+    daemon.shutdown.shut_down();
+    assert_interrupted(session);
+    gate.open();
+    for client in queued {
+        assert_unavailable(client);
+    }
+    assert!(matches!(status.last(), Some(Reply::Status(_))));
+    let transport = daemon.transport.clone();
+    daemon.stop();
+    assert!(transport.connect(Duration::ZERO).is_err());
 }
