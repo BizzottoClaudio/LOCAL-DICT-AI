@@ -81,6 +81,7 @@ Per primo `ldict doctor`.
 | Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
 | Exit 3, `the daemon is not installed` | Eseguire il comando indicato dal messaggio |
 | Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log. Senza motivo, vedere anche `launchd.log` nella stessa cartella |
+| Exit 3, `OS_REASON_CODESIGNING` | Il programma è stato sostituito senza ricaricare il lavoro: `ldict service install` |
 | Exit 3, `launchd does not start the daemon` | Il programma mancava o non si poteva eseguire e launchd aspetta a riprovare: `ldict service install` |
 | Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `ldict service restart` |
 | `service install`: `launchd refuses …` | Controllare che LDict sia attivo in Impostazioni di Sistema, Generali, Elementi login ed estensioni |
@@ -96,7 +97,7 @@ Per primo `ldict doctor`.
 
 Da fare sull'installazione vera; `ldict` è `~/Applications/LDict.app/Contents/MacOS/ldict`.
 
-1. **Aggiornamento** di un'installazione esistente: `scripts/macos/bundle.sh update`. Atteso: `updated`. Poi `ldict doctor`: `permission` è `authorized`, senza nuove richieste. Una dettatura deve funzionare.
+1. **Aggiornamento** di un'installazione esistente: `scripts/macos/bundle.sh update`. Atteso: `updated`. Poi `ldict doctor`: `permission` è `authorized`, senza nuove richieste. Una dettatura deve funzionare. Ripetere come primo aggiornamento dopo un login: solo allora launchd controlla la firma.
 2. **Login.** Disconnettersi e rientrare senza lanciare comandi `ldict`. Dopo un minuto `ldict status` deve dare exit 0 e `ldict listen --no-start --stop-keyword "fine dettatura"` deve funzionare, microfono compreso. Ripetere dopo un riavvio del Mac.
 3. **Daemon ucciso.** `pkill -9 -x ldictd`, poi `ldict status`: exit 3. Poi `ldict listen --stop-keyword "fine dettatura"`: riparte da solo, con il permesso di LDict e nessuna richiesta a nome del terminale. Ripetere da un'altra applicazione.
 4. **Arresto.** `ldict service stop` durante una dettatura: `listen` stampa il testo dettato ed esce con 70.

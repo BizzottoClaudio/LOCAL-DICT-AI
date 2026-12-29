@@ -101,7 +101,7 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
   - Se il daemon si chiude subito, exit 3 con il motivo, letto dal log, e il percorso del log.
   - Se più CLI lo avviano insieme ne resta uno solo, e lo usano tutte.
 - Permesso microfono: se lo stato è "non ancora deciso", `listen` esce con 5 e rimanda a `doctor`. Il prompt lo provoca `doctor`, mai a nome del terminale: fa avviare da launchd il programma del bundle installato, come lavoro a sé, che chiede e basta. Il processo che chiede può non vedere la risposta, e il daemon nemmeno: `doctor` la legge da processi nuovi, avviati allo stesso modo, e se è un sì riavvia il daemon.
-- Aggiornamento: lo script di build ferma il daemon, sostituisce i file per rename e lo riavvia. `service restart` passa da launchctl o dal PID, non dal protocollo, così funziona anche contro un daemon vecchio.
+- Aggiornamento: lo script di build ferma il daemon, sostituisce i file per rename e lo riavvia. Su macOS toglie il lavoro da launchd e lo ricarica: dopo un login launchd ricorda la firma del programma e rifiuta quello nuovo. `service restart` passa da launchctl o dal PID, non dal protocollo, così funziona anche contro un daemon vecchio.
 - Arresto su macOS: la CLI chiede a launchd di mandare SIGTERM, aspetta la fine del processo per 5 secondi, poi SIGKILL. Il lavoro resta caricato.
 - Arresto su Windows: la CLI scrive sulla pipe una riga fissa, fuori dal protocollo e uguale in ogni versione, e aspetta la fine del processo per 5 secondi; poi lo termina. Il PID lo dà il sistema, che sa chi ha creato la pipe, non un file; prima di chiedere o terminare si verifica che sia un `ldictd.exe` di questo utente.
 

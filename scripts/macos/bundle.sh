@@ -162,15 +162,13 @@ cmd_install() {
     echo "installed; client: $APP/Contents/MacOS/ldict"
 }
 
-# As in PLAN.md: stop, swap by rename, restart. The job stays loaded.
+# Loads the job again: launchd remembers the signature of the program that it
+# loaded, and can refuse the new one (OS_REASON_CODESIGNING). While it is not
+# loaded, no command can start the old daemon either.
 cmd_update() {
     loaded || die "not installed: run install"
     cmd_build
-    # The installed client may be too old to know how.
-    service "$BUILT" stop; swap_bundle
-    # Not `start`: a command may have started the old daemon in the meantime.
-    service "$APP" restart
-    # Does nothing, unless this version has a different job.
+    unload "$LABEL"; swap_bundle
     service "$APP" install
     echo "updated"
 }
