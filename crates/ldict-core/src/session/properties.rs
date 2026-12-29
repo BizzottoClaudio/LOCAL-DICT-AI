@@ -652,6 +652,7 @@ impl World {
                         if let Some(open) = self.run.as_ref().filter(|_| current) {
                             open.check_end(&end);
                         }
+                        self.check_kind(&end, current);
                         let kind = match &end.reason {
                             StopReason::Error { error_kind, .. } => format!("{error_kind:?}"),
                             StopReason::Keyword { .. } => "Keyword".into(),
@@ -743,6 +744,26 @@ impl World {
                 self.last_timer = Some(idle);
                 self.timer = Some(idle);
             }
+        }
+    }
+
+    /// Checks that the error tells whether a session had started.
+    fn check_kind(&self, end: &End, started: bool) {
+        let StopReason::Error { error_kind, .. } = &end.reason else {
+            return;
+        };
+        let expected = match (started, self.shutting_down) {
+            (true, false) => None,
+            (true, true) => Some(ErrorKind::Internal),
+            (false, false) => Some(ErrorKind::Busy),
+            (false, true) => Some(ErrorKind::DaemonUnreachable),
+        };
+        match expected {
+            Some(expected) => assert_eq!(*error_kind, expected),
+            None => assert!(!matches!(
+                error_kind,
+                ErrorKind::Internal | ErrorKind::Busy | ErrorKind::DaemonUnreachable
+            )),
         }
     }
 

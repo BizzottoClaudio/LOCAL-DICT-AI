@@ -1,6 +1,7 @@
 //! The threads that talk to the clients.
 
 use std::io::{self, Read};
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
@@ -16,35 +17,65 @@ use super::Message;
 /// How long a client that sent something unreadable has to read about it.
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Accepts connections until the listener fails or, if it is `stopping`,
-/// returns for any reason.
+/// Sent by the daemon to itself to end [`accept`]: a request for nothing.
+pub const NOTHING: &[u8] = b"\n";
+
+/// Accepts connections until the listener fails or, once it is `stopping`,
+/// finds one that asks for [`NOTHING`]. Those that came before it are served.
 pub fn accept(mut listener: Box<dyn Listener>, stopping: &AtomicBool, inbox: &Sender<Message>) {
+    let outcome = accept_until_stopped(&mut *listener, stopping, inbox);
+    // From now on clients are told that there is no daemon.
+    drop(listener);
+    let _ = inbox.send(Message::AcceptEnded(outcome));
+}
+
+fn accept_until_stopped(
+    listener: &mut dyn Listener,
+    stopping: &AtomicBool,
+    inbox: &Sender<Message>,
+) -> io::Result<()> {
     for number in 0.. {
-        let accepted = listener.accept();
+        let connection = listener.accept()?;
+        let client = ClientId(number);
+        let _ = inbox.send(Message::Connected(client));
         if stopping.load(Ordering::SeqCst) {
-            return;
+            // On this thread, to know whether it is the last one. No session
+            // can start any more: there is no need to watch the connection.
+            let asked = forward_request(client, connection, inbox).is_some();
+            let _ = inbox.send(Message::ClientGone(client));
+            if !asked {
+                break;
+            }
+            continue;
         }
-        match accepted {
-            Ok(connection) => {
-                let client = ClientId(number);
-                let inbox = inbox.clone();
-                let reader = thread::Builder::new()
-                    .name("client".into())
-                    .spawn(move || read(client, connection, &inbox));
-                if let Err(error) = reader {
-                    log::error!("client {number}: {error}");
-                }
-            }
-            Err(error) => {
-                let _ = inbox.send(Message::AcceptFailed(error));
-                return;
-            }
+        let inbox_ = inbox.clone();
+        let reader = thread::Builder::new()
+            .name("client".into())
+            .spawn(move || read(client, connection, &inbox_));
+        if let Err(error) = reader {
+            log::error!("client {number}: {error}");
+            let _ = inbox.send(Message::ClientGone(client));
         }
     }
+    Ok(())
 }
 
 /// Forwards the request, then waits for the end of the connection.
 fn read(client: ClientId, connection: Connection, inbox: &Sender<Message>) {
+    if let Some(mut reader) = forward_request(client, connection, inbox) {
+        // One request per connection: anything else is ignored.
+        let _ = io::copy(&mut reader, &mut io::sink());
+    }
+    let _ = inbox.send(Message::ClientGone(client));
+}
+
+/// Returns the half that tells when the client leaves, or `None` if it asked
+/// for nothing.
+fn forward_request(
+    client: ClientId,
+    connection: Connection,
+    inbox: &Sender<Message>,
+) -> Option<Box<dyn Read + Send>> {
     let Connection {
         mut reader,
         mut writer,
@@ -57,7 +88,7 @@ fn read(client: ClientId, connection: Connection, inbox: &Sender<Message>) {
                 writer,
             });
         }
-        Ok(None) => return,
+        Ok(None) => return None,
         Err(error) => {
             log::warn!("client {}: {error}", client.0);
             let refusal = Reply::Error {
@@ -68,23 +99,25 @@ fn read(client: ClientId, connection: Connection, inbox: &Sender<Message>) {
             };
             let _ = write_all(&mut *writer, &encode(&refusal), REFUSAL_TIMEOUT);
             writer.shutdown();
-            return;
         }
     }
-    // One request per connection: anything else is ignored.
-    let _ = io::copy(&mut reader, &mut io::sink());
-    let _ = inbox.send(Message::ClientGone(client));
+    Some(reader)
 }
 
-/// `None` if the client leaves without asking anything.
+/// `None` if the client leaves without asking anything, or asks for
+/// [`NOTHING`].
 fn read_request(reader: &mut dyn Read) -> Result<Option<Request>, DecodeError> {
     let mut decoder = Decoder::new();
     let mut buffer = [0; 4096];
+    let mut starting = true;
     loop {
         let count = match reader.read(&mut buffer) {
             Ok(0) | Err(_) => return decoder.finish().map(|()| None),
             Ok(count) => count,
         };
+        if mem::take(&mut starting) && &buffer[..count] == NOTHING {
+            return Ok(None);
+        }
         if let Some(first) = decoder.feed(&buffer[..count]).into_iter().next() {
             return first.map(Some);
         }

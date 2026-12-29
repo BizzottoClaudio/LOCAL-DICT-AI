@@ -25,6 +25,9 @@ const MODEL: &str = if cfg!(windows) {
     "/model.gguf"
 };
 
+/// Only bounds how long a broken test takes to fail.
+const DEADLINE: Duration = Duration::from_secs(10);
+
 /// Frames of audio.
 fn audio(frames: usize) -> SourceStep {
     SourceStep::Silence(frames * FRAME as usize)
@@ -54,6 +57,16 @@ impl Running {
         engine: Box<dyn Engine>,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
+        Self::start_on(|listener| listener, source, vad, engine, adjust)
+    }
+
+    fn start_on(
+        listener: impl FnOnce(Box<dyn Listener>) -> Box<dyn Listener>,
+        source: Box<dyn AudioSource>,
+        vad: Box<dyn Vad>,
+        engine: Box<dyn Engine>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let clock = Arc::new(ManualClock::new());
         let mut settings = Settings {
             session: SessionConfig::default(),
@@ -71,15 +84,12 @@ impl Running {
             clock: clock.clone(),
         };
         let transport = MemoryTransport::with_capacity(512);
-        let listener = transport.bind().unwrap();
+        let listener = listener(transport.bind().unwrap());
         let daemon = Daemon::new(backends, settings);
         let shutdown = daemon.shutdown_handle();
         let waker = transport.clone();
-        let thread = thread::spawn(move || {
-            daemon.run(listener, || {
-                let _ = waker.connect(Duration::ZERO);
-            })
-        });
+        let thread =
+            thread::spawn(move || daemon.run(listener, || waker.connect(Duration::ZERO).ok()));
         Self {
             transport,
             shutdown,
@@ -89,13 +99,13 @@ impl Running {
     }
 
     fn send(&self, line: &[u8]) -> Client {
-        let mut connection = self.transport.connect(Duration::ZERO).unwrap();
-        connection.writer.write_all(line).unwrap();
-        Client {
-            connection,
+        let mut client = Client {
+            connection: self.transport.connect(Duration::ZERO).unwrap(),
             decoder: Decoder::new(),
             pending: Vec::new().into_iter(),
-        }
+        };
+        client.send(line);
+        client
     }
 
     fn request(&self, request: &Request) -> Client {
@@ -107,15 +117,7 @@ impl Running {
     }
 
     fn listen_with(&self, adjust: impl FnOnce(&mut ListenRequest)) -> Client {
-        let mut request = ListenRequest {
-            session_id: SessionId("test".into()),
-            client_pid: 7,
-            stop_keywords: vec!["fine dettatura".into()],
-            keep_keyword: false,
-            model: None,
-            max_duration_ms: None,
-            no_speech_timeout_ms: None,
-        };
+        let mut request = listen_request();
         adjust(&mut request);
         self.request(&Request::Listen(request))
     }
@@ -135,6 +137,18 @@ impl Running {
     fn stop(self) {
         self.shutdown.shut_down();
         self.thread.join().unwrap().unwrap();
+    }
+}
+
+fn listen_request() -> ListenRequest {
+    ListenRequest {
+        session_id: SessionId("test".into()),
+        client_pid: 7,
+        stop_keywords: vec!["fine dettatura".into()],
+        keep_keyword: false,
+        model: None,
+        max_duration_ms: None,
+        no_speech_timeout_ms: None,
     }
 }
 
@@ -164,10 +178,23 @@ impl Iterator for Client {
 }
 
 impl Client {
+    fn send(&mut self, line: &[u8]) {
+        self.connection.writer.write_all(line).unwrap();
+    }
+
+    /// Reads up to the first segment, included.
+    fn segment(&mut self) {
+        self.find(|reply| matches!(reply, Reply::Event(ListenEvent::Segment { .. })))
+            .expect("a segment");
+    }
+
     /// The final event, and the exit code it leads to.
     fn end(self) -> (End, ExitCode) {
-        let Some(Reply::Event(ListenEvent::End(end))) = self.last() else {
-            panic!("the session has no end");
+        let (last, received) = mpsc::channel();
+        thread::spawn(move || last.send(self.last()));
+        let last = received.recv_timeout(DEADLINE).expect("an answer in time");
+        let Some(Reply::Event(ListenEvent::End(end))) = last else {
+            panic!("the session has no end: {last:?}");
         };
         let code = end.exit_code();
         (end, code)
@@ -447,10 +474,7 @@ fn shutdown_returns_the_partial_text_and_closes_everything() {
     let engine = ScriptedEngine::new([DecodeStep::text("prima parte")]);
     let (daemon, microphone, log) = Running::dictating(engine, &[SourceStep::Wait(gate)]);
     let mut client = daemon.listen();
-    client
-        .by_ref()
-        .find(|reply| matches!(reply, Reply::Event(ListenEvent::Segment { .. })))
-        .unwrap();
+    client.segment();
     let transport = daemon.transport.clone();
     daemon.stop();
 
@@ -470,4 +494,93 @@ fn silent_connections_do_not_hold_the_shutdown() {
     let start = std::time::Instant::now();
     daemon.stop();
     assert!(start.elapsed() < SHUTDOWN_GRACE);
+}
+
+/// Asserts that the session was refused as never started, because of the
+/// shutdown.
+fn assert_unavailable(client: Client) {
+    let (end, code) = client.end();
+    let StopReason::Error { error_kind, .. } = end.reason else {
+        panic!("not an error: {end:?}");
+    };
+    assert_eq!(error_kind, ErrorKind::DaemonUnreachable);
+    assert_eq!((&*end.text, code), ("", ExitCode::Unavailable));
+}
+
+/// A daemon with a session in progress, whose end tells that the shutdown has
+/// begun.
+fn with_a_session(
+    listener: impl FnOnce(Box<dyn Listener>) -> Box<dyn Listener>,
+) -> (Running, Client) {
+    let daemon = Running::start_on(
+        listener,
+        Box::new(ScriptedSource::new([audio(20)])),
+        Box::new(ScriptedVad::new(FRAME, &[(1.0, 10)])),
+        Box::new(ScriptedEngine::new([DecodeStep::text("prima parte")])),
+        |_| (),
+    );
+    let mut client = daemon.listen();
+    client.segment();
+    (daemon, client)
+}
+
+fn assert_interrupted(client: Client) {
+    let (end, code) = client.end();
+    assert_eq!((&*end.text, code), ("prima parte", ExitCode::Internal));
+}
+
+#[test]
+fn listen_that_arrives_during_the_shutdown_is_refused_as_not_started() {
+    let (daemon, session) = with_a_session(|listener| listener);
+    let mut late = daemon.send(b"");
+    // Accepted after the other: now both are.
+    daemon.status();
+    daemon.shutdown.shut_down();
+    assert_interrupted(session);
+    late.send(&encode(&Request::Listen(listen_request())));
+    assert_unavailable(late);
+    daemon.stop();
+}
+
+/// Hands over its next client only when the gate opens, if it is held.
+struct Slow {
+    inner: Box<dyn Listener>,
+    held: Arc<AtomicBool>,
+    gate: Gate,
+}
+
+impl Listener for Slow {
+    fn accept(&mut self) -> io::Result<Connection> {
+        let connection = self.inner.accept()?;
+        if self.held.load(Ordering::SeqCst) {
+            self.gate.wait(&CancelToken::new());
+        }
+        Ok(connection)
+    }
+}
+
+#[test]
+fn clients_in_the_queue_at_the_shutdown_get_an_answer() {
+    let (held, gate) = (Arc::new(AtomicBool::new(false)), Gate::new());
+    let (held_, gate_) = (held.clone(), gate.clone());
+    let (daemon, session) = with_a_session(|inner| {
+        Box::new(Slow {
+            inner,
+            held: held_,
+            gate: gate_,
+        })
+    });
+    held.store(true, Ordering::SeqCst);
+    let queued: Vec<Client> = (0..5).map(|_| daemon.listen()).collect();
+    let status = daemon.request(&Request::Status);
+    daemon.shutdown.shut_down();
+    assert_interrupted(session);
+    gate.open();
+    for client in queued {
+        assert_unavailable(client);
+    }
+    assert!(matches!(status.last(), Some(Reply::Status(_))));
+    let transport = daemon.transport.clone();
+    daemon.stop();
+    assert!(transport.connect(Duration::ZERO).is_err());
 }
