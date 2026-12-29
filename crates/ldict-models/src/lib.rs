@@ -10,7 +10,8 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use catalog::{Backend, CATALOG, Model, find};
+pub use catalog::{Backend, CATALOG, Model, SUGGESTED, find};
+pub use http::fetch;
 pub use store::{Progress, State, Store};
 
 use std::io;

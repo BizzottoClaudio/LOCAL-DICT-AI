@@ -936,22 +936,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
-name = "ldict"
-version = "0.1.0"
-dependencies = [
- "clap",
- "ctrlc",
- "ldict-ipc",
- "ldict-models",
- "ldict-proto",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "windows-registry",
-]
-
-[[package]]
 name = "ldict-core"
 version = "0.1.0"
 dependencies = [
@@ -1011,7 +995,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "ldictd"
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "local-dict-ai"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ctrlc",
+ "ldict-ipc",
+ "ldict-models",
+ "ldict-proto",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "windows-registry",
+]
+
+[[package]]
+name = "local-dict-ai-daemon"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
@@ -1024,24 +1037,13 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.27",
  "toml",
  "win32job",
  "windows-registry",
 ]
-
-[[package]]
-name = "libc"
-version = "0.2.192"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
-
-[[package]]
-name = "linux-raw-sys"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "log"

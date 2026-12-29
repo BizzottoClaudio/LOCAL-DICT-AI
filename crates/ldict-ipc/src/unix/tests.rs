@@ -5,6 +5,8 @@ use std::process::Command;
 use std::sync::mpsc;
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::paths::Paths;
 
 const LONG: Duration = Duration::from_secs(30);
 
@@ -26,10 +28,22 @@ fn clients_of_another_user_are_dropped_and_accept_goes_on() {
     }
 }
 
+/// macOS allows 103 bytes, and the defaults must leave room for the name of the
+/// user.
+#[test]
+#[cfg(target_os = "macos")]
+fn default_socket_fits_for_long_user_names() {
+    let home = format!("/Users/{}", "u".repeat(38));
+    let paths = Paths::resolve(|name| (name == "HOME").then(|| home.clone().into())).unwrap();
+    let transport = UnixTransport::new(&paths.data);
+    assert_eq!(transport.socket.as_os_str().len(), 103);
+    transport.address().unwrap();
+}
+
 /// Alone in its process, because the other tests also change the umask.
 #[test]
 fn socket_file_is_born_private_and_the_umask_is_restored() {
-    const ALONE: &str = "LDICT_IPC_TEST_UMASK";
+    const ALONE: &str = "LOCAL_DICT_AI_IPC_TEST_UMASK";
     if std::env::var_os(ALONE).is_none() {
         let test = concat!(
             "unix::tests::",

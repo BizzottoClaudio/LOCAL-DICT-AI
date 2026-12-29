@@ -39,15 +39,15 @@ jobs:
         run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The daemon as it is really built, without the scripted mode.
-      - run: cargo test --package ldictd --locked
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted -- -D warnings
-      - run: cargo test --workspace --locked --features ldictd/scripted
+      - run: cargo test --package local-dict-ai-daemon --locked
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/scripted -- -D warnings
+      - run: cargo test --workspace --locked --features local-dict-ai-daemon/scripted
       # They write to the registry or load jobs into launchd, so they are not
       # run unless asked.
-      - run: "cargo test --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored"
+      - run: "cargo test --package local-dict-ai-daemon --locked --features local-dict-ai-daemon/scripted --test blackbox service:: -- --ignored"
       # The real microphone.
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/microphone,ldict-engine/fake-microphone -- -D warnings
-      - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/microphone,ldict-engine/fake-microphone -- -D warnings
+      - run: cargo test --package ldict-engine --package local-dict-ai-daemon --locked --features local-dict-ai-daemon/microphone,ldict-engine/fake-microphone
       # Says that it was skipped if the runner has no microphone.
       - run: cargo test --package ldict-engine --test microphone --locked --features microphone -- --ignored
 
@@ -62,44 +62,27 @@ jobs:
         include:
           - name: macOS ARM, Metal
             os: macos-latest
-            features: ldictd/metal
+            features: local-dict-ai-daemon/metal
           - name: Windows x64, CPU
             os: windows-latest
-            features: ldictd/transcribe-cpp
+            features: local-dict-ai-daemon/transcribe-cpp
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - *checkout
       - *toolchain
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,${{ matrix.features }} -- -D warnings
-      - run: cargo test --workspace --locked --features ldictd/scripted,${{ matrix.features }}
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/scripted,${{ matrix.features }} -- -D warnings
+      - run: cargo test --workspace --locked --features local-dict-ai-daemon/scripted,${{ matrix.features }}
 
-  # The daemon as docs/windows.md builds it. The SDK is the one that
-  # transcribe.cpp uses: later ones can fail to compile its shaders.
+  # The daemon as docs/windows.md builds it.
   windows-vulkan:
     name: Clean build, Windows x64, Vulkan
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 45
-    env:
-      SDK_VERSION: 1.4.350.0
-      SDK_SHA256: 855b27ba05d2d8119c5114c5d4ff870ca38f2c632b11e1bb9923b9b7e6ecfe7b
     steps:
       - *checkout
       - *toolchain
-      - name: Install the Vulkan SDK
-        run: |
-          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
-          $root = "$env:RUNNER_TEMP\vulkan-sdk"
-          curl.exe --fail --silent --show-error --location --retry 3 --output $installer `
-            "https://sdk.lunarg.com/sdk/download/$env:SDK_VERSION/windows/vulkansdk-windows-X64-$env:SDK_VERSION.exe"
-          if ($LASTEXITCODE) { throw "download failed" }
-          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
-          if ($hash -ne $env:SDK_SHA256) { throw "unexpected hash: $hash" }
-          # Only copies the files: no drivers, no registry.
-          $arguments = "--root $root --accept-licenses --default-answer --confirm-command install copy_only=1"
-          $process = Start-Process $installer $arguments -Wait -PassThru
-          if ($process.ExitCode) { throw "installation failed: $($process.ExitCode)" }
-          "VULKAN_SDK=$root" >> $env:GITHUB_ENV
-      - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted,ldictd/vulkan,ldictd/microphone -- -D warnings
-      - run: cargo build --release --locked --features ldictd/vulkan,ldictd/microphone
+      - uses: ./.github/actions/vulkan-sdk
+      - run: cargo clippy --workspace --all-targets --locked --features local-dict-ai-daemon/scripted,local-dict-ai-daemon/vulkan,local-dict-ai-daemon/microphone -- -D warnings
+      - run: cargo build --release --locked --features local-dict-ai-daemon/vulkan,local-dict-ai-daemon/microphone

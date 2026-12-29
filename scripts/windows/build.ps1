@@ -1,17 +1,17 @@
 # Builds, installs, updates and removes the programs. Run without arguments for
 # the commands. Never needs an administrator, and never has the daemon started
-# at login: only `ldict service install` does that.
+# at login: only `local-dict-ai service install` does that.
 #
-# LDICT_HOME moves the data, and with them the daemon that is stopped and
-# started: together with -Destination it makes a separate installation.
+# LOCAL_DICT_AI_HOME moves the data, and with them the daemon that is stopped
+# and started: together with -Destination it makes a separate installation.
 param(
     [string]$Command,
-    [string]$Destination = "$env:LOCALAPPDATA\Programs\ldict"
+    [string]$Destination = "$env:LOCALAPPDATA\Programs\local-dict-ai"
 )
 $ErrorActionPreference = 'Stop'
 
-$Programs = 'ldict.exe', 'ldictd.exe'
-$Features = 'ldictd/vulkan,ldictd/microphone'
+$Programs = 'local-dict-ai.exe', 'local-dict-ai-daemon.exe'
+$Features = 'local-dict-ai-daemon/vulkan,local-dict-ai-daemon/microphone'
 $Repo = Split-Path (Split-Path $PSScriptRoot)
 # Relative to the repository, where cargo runs.
 $Target = [IO.Path]::Combine($Repo, 'target')
@@ -25,8 +25,8 @@ function Fail($message) {
 }
 
 # Leaves the exit code in $LASTEXITCODE.
-function Invoke-Ldict($directory, [string[]]$arguments) {
-    & "$directory\ldict.exe" $arguments
+function Invoke-Client($directory, [string[]]$arguments) {
+    & "$directory\local-dict-ai.exe" $arguments
 }
 
 function Find-Prerequisites {
@@ -54,8 +54,8 @@ function Find-Prerequisites {
 function Build {
     Find-Prerequisites
     # Windows does not let cargo replace a program that is running.
-    if (Get-Process ldictd -ErrorAction SilentlyContinue | Where-Object Path -eq "$Release\ldictd.exe") {
-        Fail "the daemon is running from the build directory: & '$Release\ldict.exe' service stop"
+    if (Get-Process local-dict-ai-daemon -ErrorAction SilentlyContinue | Where-Object Path -eq "$Release\local-dict-ai-daemon.exe") {
+        Fail "the daemon is running from the build directory: & '$Release\local-dict-ai.exe' service stop"
     }
     Push-Location -LiteralPath $Repo
     try {
@@ -66,8 +66,8 @@ function Build {
     } finally {
         Pop-Location
     }
-    $version = Invoke-Ldict $Release '--version'
-    if ($LASTEXITCODE) { Fail "$Release\ldict.exe does not work" }
+    $version = Invoke-Client $Release '--version'
+    if ($LASTEXITCODE) { Fail "$Release\local-dict-ai.exe does not work" }
 
     $output = "$Target\windows"
     New-Item -ItemType Directory -Force $output | Out-Null
@@ -80,10 +80,20 @@ function Build {
 
 # Also stops the daemon, if it is running.
 function Start-Installed {
-    Invoke-Ldict $Destination 'service', 'restart'
+    Invoke-Client $Destination 'service', 'restart'
     if ($LASTEXITCODE) { return $false }
-    Invoke-Ldict $Destination 'status' | Out-Null
+    Invoke-Client $Destination 'status' | Out-Null
     return $LASTEXITCODE -eq 0
+}
+
+# Tells how to get a model, if there is none to dictate with. The programs are
+# installed anyway: whatever goes wrong here is left to `local-dict-ai doctor`.
+function Show-ModelSuggestion {
+    try {
+        $report = (Invoke-Client $Destination 'doctor', '--format', 'json') -join "`n" | ConvertFrom-Json
+        $report.checks | Where-Object { $_.check -eq 'model' -and $_.status -eq 'problem' } |
+            ForEach-Object { Write-Output "$($_.message): $($_.remedy)" }
+    } catch { }
 }
 
 # NAME.old is the copy that was replaced. It stays until a new one answers: if
@@ -95,7 +105,7 @@ function Install {
         Copy-Item -Force -LiteralPath "$Release\$name" "$Destination\$name.new"
     }
     # The new client: if it cannot run, nothing has changed yet.
-    Invoke-Ldict $Release 'service', 'stop'
+    Invoke-Client $Release 'service', 'stop'
     if ($LASTEXITCODE) { Fail 'the daemon does not stop: nothing was replaced' }
     foreach ($name in $Programs) {
         $program = "$Destination\$name"
@@ -106,11 +116,12 @@ function Install {
     }
     if (-not (Start-Installed)) {
         $back = 'there was no previous copy here'
-        if (Test-Path -LiteralPath "$Destination\ldictd.exe.old") { $back = 'to go back to the previous one: build.ps1 rollback' }
+        if (Test-Path -LiteralPath "$Destination\local-dict-ai-daemon.exe.old") { $back = 'to go back to the previous one: build.ps1 rollback' }
         Fail "the new copy in $Destination does not answer; $back"
     }
     Remove-Files '.old'
-    Write-Output "installed; client: $Destination\ldict.exe"
+    Write-Output "installed; client: $Destination\local-dict-ai.exe"
+    Show-ModelSuggestion
 }
 
 function Restore {
@@ -139,10 +150,12 @@ function Uninstall {
     # The value belongs to the last copy that was registered, maybe not this one.
     $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     $action = 'stop'
-    if ($run.ldict -eq "`"$Destination\ldictd.exe`"") { $action = 'uninstall' }
-    Invoke-Ldict $Destination 'service', $action
+    if ($run.'local-dict-ai' -eq "`"$Destination\local-dict-ai-daemon.exe`"") { $action = 'uninstall' }
+    Invoke-Client $Destination 'service', $action
     if ($LASTEXITCODE) { Fail 'the daemon does not stop: the programs were not removed' }
     Remove-Files '', '.old', '.new'
+    # Left by `local-dict-ai update`.
+    Get-ChildItem -LiteralPath $Destination -Filter 'local-dict-ai*.exe.*.replaced' | Remove-Item -Force
     if (-not (Get-ChildItem -Force -LiteralPath $Destination)) { Remove-Item -LiteralPath $Destination }
     Write-Output 'removed the programs; configuration, models and logs are still there'
 }
@@ -154,9 +167,9 @@ function Assert-Installed($name) {
 switch ($Command) {
     'build' { Build }
     'install' { Install }
-    'update' { Assert-Installed 'ldict.exe'; Install }
-    'rollback' { Assert-Installed 'ldictd.exe.old'; Restore }
-    'uninstall' { Assert-Installed 'ldict.exe'; Uninstall }
+    'update' { Assert-Installed 'local-dict-ai.exe'; Install }
+    'rollback' { Assert-Installed 'local-dict-ai-daemon.exe.old'; Restore }
+    'uninstall' { Assert-Installed 'local-dict-ai.exe'; Uninstall }
     default {
         [Console]::Error.WriteLine(@"
 usage: build.ps1 <command> [-Destination <directory>]

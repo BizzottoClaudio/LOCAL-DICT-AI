@@ -1,0 +1,49 @@
+[package]
+name = "local-dict-ai-daemon"
+description = "Dictation daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The real engine and voice detector, on the CPU or on a GPU. See `ldict-engine`.
+transcribe-cpp = ["ldict-engine/transcribe-cpp"]
+metal = ["transcribe-cpp", "ldict-engine/metal"]
+vulkan = ["transcribe-cpp", "ldict-engine/vulkan"]
+# `--script`, for the black-box tests in `tests/`. Never in a build that is
+# used for real.
+scripted = ["dep:serde_json"]
+# The real microphone.
+microphone = ["ldict-engine/microphone"]
+
+[dependencies]
+ctrlc.workspace = true
+env_logger.workspace = true
+ldict-core.workspace = true
+ldict-engine.workspace = true
+ldict-ipc.workspace = true
+ldict-models.workspace = true
+ldict-proto.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[target."cfg(windows)".dev-dependencies]
+# The daemons started by the CLI must not outlive the tests.
+win32job = "2.1"
+windows-registry = "0.101"
+
+[[test]]
+name = "blackbox"
+required-features = ["scripted"]

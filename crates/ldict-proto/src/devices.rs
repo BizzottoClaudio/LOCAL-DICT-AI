@@ -1,4 +1,4 @@
-//! What `ldict devices` tells about the microphones.
+//! What `local-dict-ai devices` tells about the microphones.
 //!
 //! The JSON form is the public contract of `devices list --format json`, which
 //! prints one array:

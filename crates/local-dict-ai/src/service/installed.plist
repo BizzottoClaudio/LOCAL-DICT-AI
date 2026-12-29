@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.local-dict-ai.daemon</string>
+  <key>ProgramArguments</key><array><string>/Users/a/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai-daemon</string></array>
+  <key>AssociatedBundleIdentifiers</key><string>local.local-dict-ai.daemon</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>RunAtLoad</key><true/>
+  <!-- Default is 10: a restart right after a stop would wait that long. -->
+  <key>ThrottleInterval</key><integer>1</integer>
+  <!-- By default launchd limits CPU and I/O, and somebody is waiting. -->
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>/Users/a/Library/Logs/local-dict-ai/launchd.log</string>
+  <key>StandardErrorPath</key><string>/Users/a/Library/Logs/local-dict-ai/launchd.log</string>
+</dict></plist>

@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 # Only for the free disk space, which std cannot tell. The lock is std's.
 fs4 = { version = "1.1", default-features = false }
-sha2 = "0.11"
+sha2.workspace = true
 thiserror.workspace = true
 # Blocking, with its own TLS and root certificates: nothing to install.
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }

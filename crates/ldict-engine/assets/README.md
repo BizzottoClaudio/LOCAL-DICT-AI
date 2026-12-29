@@ -1,6 +1,6 @@
 # Modello VAD incorporato
 
-`silero-vad-v6.2-F32.gguf` finisce dentro `ldictd`. È l'unico modello ammesso nel repo.
+`silero-vad-v6.2-F32.gguf` finisce dentro `local-dict-ai-daemon`. È l'unico modello ammesso nel repo.
 
 | Voce | Valore |
 |---|---|

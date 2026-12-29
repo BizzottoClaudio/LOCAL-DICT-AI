@@ -51,7 +51,7 @@ const LONGEST_POLL: Duration = Duration::from_secs(3600);
 /// `shutdown` of the peer.
 const PEER_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Listens on `<data>/run/ldictd.sock`.
+/// Listens on `<data>/run/daemon.sock`.
 ///
 /// - The `run` directory is created with mode 0700. At every `bind` it must
 ///   be a real directory, not a symlink, owned by the current user; wider
@@ -76,8 +76,8 @@ impl UnixTransport {
     pub fn new(data: &Path) -> Self {
         let directory = data.join("run");
         Self {
-            socket: directory.join("ldictd.sock"),
-            lock: directory.join("ldictd.lock"),
+            socket: directory.join("daemon.sock"),
+            lock: directory.join("daemon.lock"),
             directory,
         }
     }

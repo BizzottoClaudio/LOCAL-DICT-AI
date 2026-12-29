@@ -1,18 +1,18 @@
-# Usare LDict da un'applicazione
+# Usare Local Dict AI da un'applicazione
 
-L'applicazione avvia `ldict listen`, che apre il microfono, aspetta la fine della dettatura, scrive il testo su stdout e termina. L'exit code dice com'è andata. L'interfaccia è solo questa: il protocollo fra `ldict` e il daemon è privato e cambia.
+L'applicazione avvia `local-dict-ai listen`, che apre il microfono, aspetta la fine della dettatura, scrive il testo su stdout e termina. L'exit code dice com'è andata. L'interfaccia è solo questa: il protocollo fra `local-dict-ai` e il daemon è privato e cambia.
 
-LDict va installato prima, come in [windows.md](windows.md) o [macos.md](macos.md). `ldict` non è nel `PATH`: l'applicazione usa il percorso completo.
+Local Dict AI va installato prima, come in [windows.md](windows.md) o [macos.md](macos.md). `local-dict-ai` non è nel `PATH`: l'applicazione usa il percorso completo.
 
 | Sistema | Percorso |
 |---|---|
-| Windows | `%LOCALAPPDATA%\Programs\ldict\ldict.exe` |
-| macOS | `~/Applications/LDict.app/Contents/MacOS/ldict` |
+| Windows | `%LOCALAPPDATA%\Programs\local-dict-ai\local-dict-ai.exe` |
+| macOS | `~/Applications/LocalDictAI.app/Contents/MacOS/local-dict-ai` |
 
 ## Esempio minimo
 
 ```sh
-ldict listen --stop-keyword "fine dettatura" --silence-timeout 3
+local-dict-ai listen --stop-keyword "fine dettatura" --silence-timeout 3
 ```
 
 Lo stesso in Python, con il testo finale e basta:
@@ -20,10 +20,10 @@ Lo stesso in Python, con il testo finale e basta:
 ```python
 import subprocess
 
-LDICT = "ldict"  # il percorso completo
+CLI = "local-dict-ai"  # il percorso completo
 
 result = subprocess.run(
-    [LDICT, "listen", "--stop-keyword", "fine dettatura", "--silence-timeout", "3"],
+    [CLI, "listen", "--stop-keyword", "fine dettatura", "--silence-timeout", "3"],
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
     encoding="utf-8",  # non quella del sistema
@@ -42,11 +42,11 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 
-const LDICT = "ldict"; // il percorso completo
+const CLI = "local-dict-ai"; // il percorso completo
 
 async function dictate(sessionId, onEvent) {
   const child = spawn(
-    LDICT,
+    CLI,
     ["listen", "--format", "jsonl", "--session-id", sessionId,
       "--stop-keyword", "fine dettatura", "--silence-timeout", "3", "--cancel-on-stdin-eof"],
     // stdin è una pipe che resta aperta: non chiamare child.stdin.end().
@@ -94,13 +94,13 @@ console.log(code, end?.stop_reason, end?.text);
 | Valore | Causa |
 |---|---|
 | `keyword` | Detta la keyword, riportata in `keyword` |
-| `stop` | `ldict stop` |
+| `stop` | `local-dict-ai stop` |
 | `silence` | Silenzio dopo il parlato, `--silence-timeout` |
 | `no_speech` | Nessuno ha parlato, `--no-speech-timeout` |
 | `timeout` | Durata massima, `--timeout`, o 5 minuti se non è configurata diversamente |
 | `error` | Tutto il resto: `error_kind` è la categoria, `message` la spiegazione per una persona |
 
-- `end` c'è anche quando la sessione non parte, per esempio con exit 3 o 4. Può mancare se gli argomenti sono sbagliati (exit 2) o se `ldict` viene terminato: decide sempre l'exit code.
+- `end` c'è anche quando la sessione non parte, per esempio con exit 3 o 4. Può mancare se gli argomenti sono sbagliati (exit 2) o se `local-dict-ai` viene terminato: decide sempre l'exit code.
 - Avvisi e spiegazioni per una persona vanno su stderr, in inglese. Non sono un'interfaccia: non vanno interpretati.
 - Gli eventi possono avere campi nuovi in futuro: ignorare quelli sconosciuti.
 
@@ -127,7 +127,7 @@ Con `--format text` stdout contiene qualcosa solo con 0, 7, 8 e 70.
 
 ## Finire una dettatura
 
-Senza opzioni `listen` dura fino a `ldict stop` o alla durata massima. Le condizioni si possono combinare:
+Senza opzioni `listen` dura fino a `local-dict-ai stop` o alla durata massima. Le condizioni si possono combinare:
 
 - **Keyword**, `--stop-keyword`, ripetibile: vale se chiude la frase ed è seguita da una pausa. Meglio due parole. Viene tolta dal testo, salvo `--keep-keyword`.
 - **Silenzio**, `--silence-timeout 3`: 3 secondi dopo l'ultimo parlato. Non scatta se nessuno ha ancora parlato: per quello c'è `--no-speech-timeout 10`.
@@ -135,17 +135,17 @@ Senza opzioni `listen` dura fino a `ldict stop` o alla durata massima. Le condiz
 - **Un pulsante**, da un altro processo:
 
   ```sh
-  ldict stop --session mia-app-1      # finisce: listen scrive il testo
-  ldict cancel --session mia-app-1    # annulla: listen esce con 130, senza testo
+  local-dict-ai stop --session mia-app-1      # finisce: listen scrive il testo
+  local-dict-ai cancel --session mia-app-1    # annulla: listen esce con 130, senza testo
   ```
 
   Tornano appena la richiesta è accettata: il testo lo dà `listen`, che può metterci ancora un momento per trascrivere l'ultima frase. `--session` indica l'id dato con `--session-id`, che l'applicazione sceglie diverso ogni volta: così un comando in ritardo riceve exit 9 invece di chiudere la dettatura di qualcun altro. Senza `--session` si chiude quella in corso, di chiunque sia.
 
-Terminare il processo `ldict` annulla la sessione e chiude il microfono; lo stesso se nessuno legge più il suo stdout.
+Terminare il processo `local-dict-ai` annulla la sessione e chiude il microfono; lo stesso se nessuno legge più il suo stdout.
 
 ## Se l'applicazione cade
 
-`ldict` è un processo a sé: se l'applicazione cade può continuare ad ascoltare. Con `--cancel-on-stdin-eof` si annulla quando si chiude il suo stdin:
+`local-dict-ai` è un processo a sé: se l'applicazione cade può continuare ad ascoltare. Con `--cancel-on-stdin-eof` si annulla quando si chiude il suo stdin:
 
 - l'applicazione gli dà una **pipe** come stdin, non ci scrive nulla e la tiene aperta finché vuole il testo. Quando l'applicazione termina, comunque termini, il sistema la chiude;
 - con uno stdin già chiuso o vuoto (`/dev/null`, `NUL`) l'annullamento è immediato;
@@ -156,10 +156,10 @@ In Python la pipe si ottiene con `Popen`, leggendo stdout direttamente: `communi
 ```python
 import subprocess
 
-LDICT = "ldict"  # il percorso completo
+CLI = "local-dict-ai"  # il percorso completo
 
 listen = subprocess.Popen(
-    [LDICT, "listen", "--stop-keyword", "fine dettatura", "--cancel-on-stdin-eof"],
+    [CLI, "listen", "--stop-keyword", "fine dettatura", "--cancel-on-stdin-eof"],
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
     encoding="utf-8",
@@ -177,20 +177,51 @@ Stdout e stderr sono UTF-8 senza BOM, qualunque sia la lingua o la code page del
 
 C'è una sola dettatura alla volta per utente, fra tutte le applicazioni. Chi arriva secondo non aspetta: riceve subito exit 4, e la dettatura in corso non se ne accorge. Conviene dirlo all'utente, o riprovare dopo un secondo per un numero limitato di volte. Non conviene chiudere la dettatura in corso con `stop` o `cancel` senza `--session`: può essere di un'altra applicazione.
 
-`ldict status --format json` dice chi sta dettando:
+`local-dict-ai status --format json` dice chi sta dettando:
 
 ```json
 {"session":{"id":"mia-app-1","client_pid":4711,"age_ms":2150},"model":"loaded","model_device":"CPU"}
 ```
 
-`session` è `null` se il microfono è libero, `client_pid` è il processo `ldict listen`. Fra la risposta e il proprio `listen` può inserirsi un altro: exit 4 va gestito comunque.
+`session` è `null` se il microfono è libero, `client_pid` è il processo `local-dict-ai listen`. Fra la risposta e il proprio `listen` può inserirsi un altro: exit 4 va gestito comunque.
 
 ## Se la dettatura non parte
 
-`ldict doctor --format json` dice perché, senza aprire il microfono e senza chiedere permessi. Dà exit 0 se si può dettare, altrimenti il codice che darebbe `listen`, e risponde anche a daemon fermo. Può metterci qualche secondo.
+`local-dict-ai doctor --format json` dice perché, senza aprire il microfono e senza chiedere permessi. Dà exit 0 se si può dettare, altrimenti il codice che darebbe `listen`, e risponde anche a daemon fermo. Può metterci qualche secondo.
 
 ```json
-{"checks":[{"check":"model","status":"problem","message":"whisper-small is not downloaded","remedy":"run `ldict models pull whisper-small`","error_kind":"model_unavailable"}],"paths":{"configuration":"…","models":"…","log":"…"}}
+{"checks":[{"check":"model","status":"problem","message":"whisper-small is not downloaded","remedy":"run `local-dict-ai models pull whisper-small`","error_kind":"model_unavailable"}],"paths":{"configuration":"…","models":"…","log":"…"}}
 ```
 
 `checks` ha sempre tutte le voci, qui una sola: `versions`, `daemon`, `autostart`, `configuration`, `permission`, `microphone`, `model`, `gpu`, `paths`. `status` è `ok`, `warning` (si può dettare lo stesso), `problem` o `unknown`. `message` e `remedy` sono da mostrare all'utente, non da interpretare: possono cambiare.
+
+## Aggiornamenti
+
+Local Dict AI non si aggiorna da solo: un'applicazione può controllare e proporlo all'utente.
+
+```sh
+local-dict-ai update --check --format json
+```
+
+```json
+{"state":"available","installed":"0.2.0","latest":"0.3.0"}
+```
+
+`state` è `available` o `up_to_date`. Il controllo si collega a GitHub: conviene farlo di rado, per esempio una volta al giorno, e mai prima di una dettatura.
+
+`local-dict-ai update --format json` installa la nuova versione, dopo il consenso dell'utente. Scrive una riga per ogni avanzamento del download e infine il risultato:
+
+```json
+{"state":"downloading","bytes":1048576,"total_bytes":25165824}
+{"state":"updated","installed":"0.3.0","latest":"0.3.0"}
+```
+
+| Codice | Significato |
+|---|---|
+| 0 | Aggiornato, o già aggiornato |
+| 3 | macOS: il daemon non è installato |
+| 4 | È in corso una dettatura, o un altro aggiornamento: riprovare più tardi |
+| 6 | Release non raggiungibile o non utilizzabile: non è cambiato nulla |
+| 70 | La nuova versione non è partita ed è tornata quella di prima, o errore interno: mostrare stderr |
+
+[Come funziona](release.md).

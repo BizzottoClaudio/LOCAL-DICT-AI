@@ -18,7 +18,7 @@ use ureq::tls::{Certificate, RootCerts};
 
 use self::server::{Reply, Request, Server};
 use crate::store::{hex, verify};
-use crate::{Backend, CATALOG, Error, Model, Progress, State, Store, find};
+use crate::{Backend, CATALOG, Error, Model, Progress, SUGGESTED, State, Store, find};
 
 const FILE: &[u8] = b"The quick brown fox jumps over the lazy dog, then dictates it.";
 
@@ -121,6 +121,7 @@ fn catalog_is_well_formed() {
         assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()));
     }
     assert_eq!(find("unknown"), None);
+    assert_eq!(find(SUGGESTED).unwrap().min_backend, Backend::Cpu);
 }
 
 #[test]
@@ -484,7 +485,7 @@ fn concurrent_pull_same_id_single_writer() {
     assert_eq!(fixture.server.requests().len(), 1);
 }
 
-const LOCK_DIRECTORY: &str = "LDICT_MODELS_TEST_LOCK";
+const LOCK_DIRECTORY: &str = "LOCAL_DICT_AI_MODELS_TEST_LOCK";
 
 /// Not a test: the other process of `lock_of_a_killed_process_is_released`.
 #[test]
@@ -680,11 +681,13 @@ proptest! {
     }
 }
 
-/// The models already on this machine: `LDICT_REAL_MODELS=<dir>`. Read only.
+/// The models already on this machine: `LOCAL_DICT_AI_REAL_MODELS=<dir>`. Read
+/// only.
 #[test]
 #[ignore = "needs the real models"]
 fn real_files_match_the_catalog() {
-    let directory = std::env::var_os("LDICT_REAL_MODELS").expect("LDICT_REAL_MODELS");
+    let directory =
+        std::env::var_os("LOCAL_DICT_AI_REAL_MODELS").expect("LOCAL_DICT_AI_REAL_MODELS");
     let store = Store::new(directory);
     thread::scope(|scope| {
         for (model, state) in store.list().unwrap() {

@@ -24,7 +24,7 @@ const NO_WAIT: Duration = Duration::ZERO;
 /// An address that no other test uses. Nothing is created on disk.
 fn address(test: &str) -> PipeTransport {
     PipeTransport::new(Path::new(&format!(
-        r"C:\ldict-test\{}\{test}",
+        r"C:\local-dict-ai-test\{}\{test}",
         std::process::id()
     )))
 }
@@ -112,18 +112,18 @@ fn hash_is_fnv1a() {
 #[test]
 fn name_ignores_case_and_kind_of_separator() {
     let name = |path: &str| PipeTransport::new(Path::new(path)).name;
-    let expected = name(r"C:\Users\Niccolò\ΣΑΣ\ldict");
-    assert_eq!(expected, name(r"c:\users\NICCOLÒ\σασ\LDICT"));
-    assert_eq!(expected, name(r"C:/Users/Niccolò//ΣΑΣ/ldict/"));
-    assert_ne!(expected, name(r"C:\Users\Niccolo\ΣΑΣ\ldict"));
+    let expected = name(r"C:\Users\Niccolò\ΣΑΣ\local-dict-ai");
+    assert_eq!(expected, name(r"c:\users\NICCOLÒ\σασ\LOCAL-DICT-AI"));
+    assert_eq!(expected, name(r"C:/Users/Niccolò//ΣΑΣ/local-dict-ai/"));
+    assert_ne!(expected, name(r"C:\Users\Niccolo\ΣΑΣ\local-dict-ai"));
     // Different files for NTFS, although Unicode has rules that unite them.
-    assert_ne!(expected, name(r"C:\Users\Niccolò\σας\ldict"));
+    assert_ne!(expected, name(r"C:\Users\Niccolò\σας\local-dict-ai"));
     assert_ne!(name(r"C:\straße"), name(r"C:\STRASSE"));
 
     // A daemon and a CLI from different builds must find each other.
     assert_eq!(
-        name(r"C:\Users\someone\AppData\Local\ldict"),
-        r"\\.\pipe\ldictd-49fee77d5fbb1df3bdc6033758b2e0e0"
+        name(r"C:\Users\someone\AppData\Local\local-dict-ai"),
+        r"\\.\pipe\local-dict-ai-bb4150f54d8c7480eabd0b604d52b7e1"
     );
 }
 

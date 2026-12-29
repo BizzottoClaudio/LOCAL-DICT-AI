@@ -35,7 +35,7 @@ const WRITE_CHUNK: usize = sys::BUFFER_SIZE / 4;
 const LIVENESS_CHECK: Duration = Duration::from_millis(50);
 
 /// Listens on a named pipe whose name is derived from the data directory, so
-/// that each `LDICT_HOME` has its own daemon.
+/// that each `LOCAL_DICT_AI_HOME` has its own daemon.
 ///
 /// - Created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and
 ///   `PIPE_REJECT_REMOTE_CLIENTS`, and a DACL for the current user only.
@@ -68,7 +68,7 @@ impl PipeTransport {
                 .flat_map(u16::to_le_bytes),
         );
         Self {
-            name: format!(r"\\.\pipe\ldictd-{hash:032x}"),
+            name: format!(r"\\.\pipe\local-dict-ai-{hash:032x}"),
         }
     }
 

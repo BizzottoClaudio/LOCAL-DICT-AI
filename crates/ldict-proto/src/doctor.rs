@@ -1,16 +1,16 @@
-//! What `ldict doctor` tells.
+//! What `local-dict-ai doctor` tells.
 //!
 //! The JSON form of [`Diagnosis`] is the public contract of
-//! `ldict doctor --format json`, which prints one object:
+//! `local-dict-ai doctor --format json`, which prints one object:
 //!
 //! ```json
 //! {
 //!   "checks": [
-//!     {"check":"versions","status":"ok","message":"ldict 0.1.0, ldictd 0.1.0","remedy":null,"error_kind":null},
+//!     {"check":"versions","status":"ok","message":"local-dict-ai 0.1.0, local-dict-ai-daemon 0.1.0","remedy":null,"error_kind":null},
 //!     {"check":"model","status":"problem","message":"whisper-small is not downloaded",
-//!      "remedy":"run `ldict models pull whisper-small`","error_kind":"model_unavailable"}
+//!      "remedy":"run `local-dict-ai models pull whisper-small`","error_kind":"model_unavailable"}
 //!   ],
-//!   "paths": {"configuration":"/…/config.toml","models":"/…/models","log":"/…/ldictd.log"}
+//!   "paths": {"configuration":"/…/config.toml","models":"/…/models","log":"/…/daemon.log"}
 //! }
 //! ```
 //!
@@ -27,8 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::ErrorKind;
 use crate::exit::ExitCode;
+use crate::names::{APPLICATION, CLI};
 
-/// Everything that `ldict doctor` found.
+/// Everything that `local-dict-ai doctor` found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnosis {
     /// One for each [`CheckName`].
@@ -103,9 +104,9 @@ pub enum CheckStatus {
 }
 
 impl Diagnosis {
-    /// Exit code of `ldict doctor`: the one that `listen` would have because of
-    /// the first problem or, without problems, because of the first unknown
-    /// that could be one.
+    /// Exit code of `local-dict-ai doctor`: the one that `listen` would have
+    /// because of the first problem or, without problems, because of the first
+    /// unknown that could be one.
     pub fn exit_code(&self) -> ExitCode {
         let first = |status| {
             let mut checks = self.checks.iter().filter(|check| check.status == status);
@@ -206,16 +207,18 @@ impl Permission {
                 ErrorKind::MicDenied,
                 self.to_string(),
                 if cfg!(windows) {
-                    "in Settings, Privacy & security, Microphone, let desktop apps access it"
+                    "in Settings, Privacy & security, Microphone, let desktop apps access it".into()
                 } else {
-                    "in System Settings, Privacy & Security, Microphone, allow LDict"
+                    format!(
+                        "in System Settings, Privacy & Security, Microphone, allow {APPLICATION}"
+                    )
                 },
             ),
             Self::NotDetermined => Check::problem(
                 NAME,
                 ErrorKind::MicNotDetermined,
                 "macOS has not asked for it yet",
-                "run `ldict doctor` in a terminal, and answer the request of macOS",
+                format!("run `{CLI} doctor` in a terminal, and answer the request of macOS"),
             ),
             Self::Unknown => Check::unknown(
                 NAME,
@@ -306,6 +309,6 @@ mod tests {
         for text in ["authorized", "denied", "not determined", "unknown"] {
             assert_eq!(Permission::parse(text).unwrap().to_string(), text);
         }
-        assert_eq!(Permission::parse("ldictd: broken"), None);
+        assert_eq!(Permission::parse("local-dict-ai-daemon: broken"), None);
     }
 }

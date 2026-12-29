@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use ldict_proto::names::CLI;
 use ldict_proto::{DeviceInfo, ErrorKind, InputDevice, Permission};
 
 /// Where the audio comes from: a microphone, or a script.
@@ -90,11 +91,12 @@ pub enum AudioFault {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
     /// The user, or a policy, denied access.
-    #[error("access to the microphone is denied; `ldict doctor` tells where to allow it")]
+    #[error("access to the microphone is denied; `{CLI} doctor` tells where to allow it", CLI = CLI)]
     PermissionDenied,
     /// The user has not been asked yet.
     #[error(
-        "access to the microphone has not been authorized yet; run `ldict doctor` in a terminal"
+        "access to the microphone has not been authorized yet; run `{CLI} doctor` in a terminal",
+        CLI = CLI
     )]
     PermissionNotDetermined,
     /// The device with the requested id is not connected, or not any more.

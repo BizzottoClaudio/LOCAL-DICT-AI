@@ -1,8 +1,9 @@
-//! Exit codes of `ldict`, and how they follow from the outcome of a command.
+//! Exit codes of `local-dict-ai`, and how they follow from the outcome of a
+//! command.
 
 use crate::event::{End, ErrorKind, StopReason};
 
-/// Exit code of `ldict`. The numbers are a public contract.
+/// Exit code of `local-dict-ai`. The numbers are a public contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ExitCode {
@@ -79,7 +80,7 @@ impl ErrorKind {
 }
 
 impl End {
-    /// Exit code of `ldict listen` for this outcome.
+    /// Exit code of `local-dict-ai listen` for this outcome.
     ///
     /// An error keeps its own code whatever the text. Otherwise an empty text
     /// is [`ExitCode::NoText`], even at the maximum duration, unless the

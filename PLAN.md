@@ -1,6 +1,6 @@
 # LOCAL-DICT-AI: piano di implementazione
 
-Piano derivato da `REQUIREMENTS.md`. È passato per un confronto fra due agenti (due giri), una revisione avversaria da parte di un terzo agente (due giri) e le risposte dell'utente del 2026-12-28. Il progetto dei test è in `TEST-PLAN.md`. `ldict` (CLI) e `ldictd` (daemon) sono nomi provvisori.
+Piano derivato da `REQUIREMENTS.md`. È passato per un confronto fra due agenti (due giri), una revisione avversaria da parte di un terzo agente (due giri) e le risposte dell'utente del 2026-12-28. Il progetto dei test è in `TEST-PLAN.md`. I programmi sono `local-dict-ai` (CLI) e `local-dict-ai-daemon` (daemon); il nome mostrato è Local Dict AI.
 
 ## Vincoli decisi dall'utente
 
@@ -23,7 +23,7 @@ Conseguenza dell'ultimo vincolo: contano il tempo fra `listen` e l'inizio della 
 | Nucleo della sessione | Macchina a stati pura (`evento -> stato + effetti`), senza I/O, con un solo proprietario dello stato del modello | Corse e casi limite diventano testabili senza microfono, socket né attese reali |
 | IPC | Socket Unix su macOS, named pipe su Windows; JSON lines; una connessione per comando | HTTP su localhost esporrebbe il microfono a qualunque processo o pagina web |
 | Contratto pubblico | La CLI. Il protocollo sul socket è privato, con versione intera | Si può cambiare il protocollo senza rompere i consumatori |
-| Avvio al login | macOS: LaunchAgent per-utente che lancia `ldictd` dentro un bundle `.app` minimale. Windows: chiave `HKCU\...\Run` | Un Windows Service gira in session 0 e non vede il microfono; su macOS il permesso microfono va a un bundle firmato |
+| Avvio al login | macOS: LaunchAgent per-utente che lancia `local-dict-ai-daemon` dentro un bundle `.app` minimale. Windows: chiave `HKCU\...\Run` | Un Windows Service gira in session 0 e non vede il microfono; su macOS il permesso microfono va a un bundle firmato |
 | Cattura audio | `handy-recorder` dietro un trait `AudioSource`; ripiego su cpal + rubato | Rileva device perso, stallo e sospensione e legge lo stato del permesso; è giovane, si conferma nello spike 2 |
 | Segmentazione | Silero VAD; il segmento si chiude per silenzio; un solo tetto di lunghezza a 30 s | Parakeet, Whisper e Qwen3-ASR non sono modelli streaming |
 | Stop keyword | Ricerca nel testo di un singolo segmento chiuso per silenzio | Vedi "Regole di stop" |
@@ -41,7 +41,7 @@ Conseguenza dell'ultimo vincolo: contano il tempo fra `listen` e l'inizio della 
 ## Architettura
 
 ```
-app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
+app chiamante -> local-dict-ai (CLI) -> socket locale -> local-dict-ai-daemon (daemon)
                                                    |- AudioSource: microfono | sorgente a copione
                                                    |- Vad + segmentatore
                                                    |- Engine: transcribe-cpp | motore a copione
@@ -97,44 +97,46 @@ app chiamante -> ldict (CLI) -> socket locale -> ldictd (daemon)
 - Windows: pipe creata con `FILE_FLAG_FIRST_PIPE_INSTANCE` e `PIPE_REJECT_REMOTE_CLIENTS`, DACL per il solo utente, sempre un'istanza in ascolto.
 - Avvio dalla CLI: su macOS solo tramite `launchctl kickstart`, mai per fork, altrimenti il permesso microfono finisce attribuito al terminale. Su Windows processo staccato, senza handle ereditati, fuori dal job del chiamante quando possibile; la CLI ritenta la connessione con attesa crescente, per 20 secondi al massimo.
   - Lo avviano `listen`, `devices list` e `models`, salvo `--no-start`; `status`, `stop` e `cancel` mai.
-  - Su macOS avviano solo il lavoro installato: senza installazione exit 3 con il comando da eseguire. Con `LDICT_HOME` impostata exit 3, perché il daemon installato userebbe un'altra directory.
+  - Su macOS avviano solo il lavoro installato: senza installazione exit 3 con il comando da eseguire. Con `LOCAL_DICT_AI_HOME` impostata exit 3, perché il daemon installato userebbe un'altra directory.
   - Se il daemon si chiude subito, exit 3 con il motivo, letto dal log, e il percorso del log.
   - Se più CLI lo avviano insieme ne resta uno solo, e lo usano tutte.
 - Permesso microfono: se lo stato è "non ancora deciso", `listen` esce con 5 e rimanda a `doctor`. Il prompt lo provoca `doctor`, mai a nome del terminale: fa avviare da launchd il programma del bundle installato, come lavoro a sé, che chiede e basta. Il processo che chiede può non vedere la risposta, e il daemon nemmeno: `doctor` la legge da processi nuovi, avviati allo stesso modo, e se è un sì riavvia il daemon.
 - Aggiornamento: lo script di build ferma il daemon, sostituisce i file per rename e lo riavvia. Su macOS toglie il lavoro da launchd e lo ricarica: dopo un login launchd ricorda la firma del programma e rifiuta quello nuovo. `service restart` passa da launchctl o dal PID, non dal protocollo, così funziona anche contro un daemon vecchio.
 - Arresto su macOS: la CLI chiede a launchd di mandare SIGTERM, aspetta la fine del processo per 5 secondi, poi SIGKILL. Il lavoro resta caricato.
-- Arresto su Windows: la CLI scrive sulla pipe una riga fissa, fuori dal protocollo e uguale in ogni versione, e aspetta la fine del processo per 5 secondi; poi lo termina. Il PID lo dà il sistema, che sa chi ha creato la pipe, non un file; prima di chiedere o terminare si verifica che sia un `ldictd.exe` di questo utente.
+- Arresto su Windows: la CLI scrive sulla pipe una riga fissa, fuori dal protocollo e uguale in ogni versione, e aspetta la fine del processo per 5 secondi; poi lo termina. Il PID lo dà il sistema, che sa chi ha creato la pipe, non un file; prima di chiedere o terminare si verifica che sia un `local-dict-ai-daemon.exe` di questo utente.
 
 ### Riservatezza e percorsi
 
 - L'audio vive solo in memoria e viene liberato a fine sessione. Nessun file temporaneo, nessuna cronologia. I log non contengono il testo trascritto, salvo livello debug attivato a mano, né mai i termini del vocabolario.
-- Modelli, `config.toml` e log sotto `~/Library/Application Support/<app>/` e `~/Library/Logs/<app>/` su macOS, `%LOCALAPPDATA%\<app>\` e `%APPDATA%\<app>\` su Windows. La radice si può spostare con `LDICT_HOME`.
+- Modelli, `config.toml` e log sotto `~/Library/Application Support/local-dict-ai/` e `~/Library/Logs/local-dict-ai/` su macOS, `%LOCALAPPDATA%\local-dict-ai\` e `%APPDATA%\local-dict-ai\` su Windows. La radice si può spostare con `LOCAL_DICT_AI_HOME`.
 
 ## Contratto della CLI
 
 ```
-ldict listen [--stop-keyword <testo>]...   ripetibile
-             [--session-id <id>]
-             [--model <id|percorso.gguf>] [--language <codice>]
-             [--vocabulary <termine>]...   ripetibile
-             [--timeout <s>] [--no-speech-timeout <s>] [--silence-timeout <s>]
-             [--format text|jsonl] [--keep-keyword] [--device <id|nome>]
-             [--cancel-on-stdin-eof] [--no-start]
-ldict stop   [--session <id>]
-ldict cancel [--session <id>]
-ldict status
-ldict devices list [--no-start]
-ldict models list | pull <id> | rm <id> | default <id>  [--no-start]
-ldict service install | uninstall | start | stop | restart
-ldict config path
-ldict logs path
-ldict doctor [--format text|json]
+local-dict-ai listen [--stop-keyword <testo>]...   ripetibile
+                     [--session-id <id>]
+                     [--model <id|percorso.gguf>] [--language <codice>]
+                     [--vocabulary <termine>]...   ripetibile
+                     [--timeout <s>] [--no-speech-timeout <s>] [--silence-timeout <s>]
+                     [--format text|jsonl] [--keep-keyword] [--device <id|nome>]
+                     [--cancel-on-stdin-eof] [--no-start]
+local-dict-ai stop   [--session <id>]
+local-dict-ai cancel [--session <id>]
+local-dict-ai status
+local-dict-ai devices list [--no-start]
+local-dict-ai models list | pull <id> | rm <id> | default <id>  [--no-start]
+local-dict-ai service install | uninstall | start | stop | restart
+local-dict-ai config path
+local-dict-ai logs path
+local-dict-ai doctor [--format text|json]
+local-dict-ai update [--check] [--format text|json]
 ```
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
-- `service`: ogni comando si può ripetere; `start` a daemon attivo e `stop` a daemon fermo danno exit 0. `install` registra il daemon accanto a `ldict` per l'avvio al login e lo avvia se non è già attivo; `uninstall` lo ferma e lascia programmi, configurazione, modelli e log. Un arresto o una registrazione non riusciti danno 70.
-  - Windows: `install` scrive il percorso di `ldictd.exe` nel registro.
-  - macOS: `install` scrive il LaunchAgent, e se è cambiato lo ricarica, riavviando il daemon. Fuori da un bundle `.app` esce con 2 e rimanda a `scripts/macos/bundle.sh install`. `start` e `restart` senza installazione danno 3. Con `LDICT_HOME` impostata tutti i comandi escono con 2.
+- `service`: ogni comando si può ripetere; `start` a daemon attivo e `stop` a daemon fermo danno exit 0. `install` registra il daemon accanto a `local-dict-ai` per l'avvio al login e lo avvia se non è già attivo; `uninstall` lo ferma e lascia programmi, configurazione, modelli e log. Un arresto o una registrazione non riusciti danno 70.
+  - Se non c'è un modello con cui dettare, `install` dice su stderr come scaricarlo. A chi non ne ha mai scelto uno suggerisce Parakeet v3, come `doctor` e `listen`; non scarica nulla da sé.
+  - Windows: `install` scrive il percorso di `local-dict-ai-daemon.exe` nel registro.
+  - macOS: `install` scrive il LaunchAgent, e se è cambiato lo ricarica, riavviando il daemon. Fuori da un bundle `.app` esce con 2 e rimanda a `scripts/macos/bundle.sh install`. `start` e `restart` senza installazione danno 3. Con `LOCAL_DICT_AI_HOME` impostata tutti i comandi escono con 2.
 - `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude, con il testo, dopo N secondi di silenzio successivi al parlato, e mai prima della pausa che chiude un segmento.
 - `--cancel-on-stdin-eof` annulla la sessione (exit 130) alla fine dello stdin, quindi anche se il chiamante cade: il chiamante tiene aperta la pipe finché gli serve il testo. I dati ricevuti si scartano. Uno stdin già chiuso, vuoto o assente annulla subito. Senza l'opzione lo stdin non si legge.
 - `--language` vince su `language` in configurazione. Una lingua che il modello non supporta dà exit 6 senza scaricarlo dalla memoria; Parakeet la ignora. Il controllo si può fare solo a modello carico, quindi `ready` può precedere l'errore.
@@ -147,10 +149,14 @@ ldict doctor [--format text|json]
 - `models pull` riprende un download interrotto e verifica un modello già presente. Ctrl+C o la chiusura della connessione lo annullano; un client che non legge l'avanzamento no.
 - `models rm` toglie il modello dalla memoria, se serve, poi dal disco. È occupato se lo usa la sessione in corso o se è in corso un altro comando sullo stesso modello; se è in corso un caricamento, ne aspetta la fine.
 - `models default` accetta solo un modello scaricato, cambia la sola chiave `model` di `config.toml` e vale dalla sessione successiva, senza riavvio.
-- `doctor` controlla, in quest'ordine: versioni, daemon, avvio al login, configurazione, permesso del microfono, microfono, modello predefinito, GPU, percorsi. Ogni voce è `ok`, `warning`, `problem` o `unknown`, con il rimedio, e nessuna ne nasconde un'altra: ciò che il daemon non dice, perché è fermo, bloccato o di un'altra versione, lo dice `ldictd --examine`, eseguito per l'occasione. Non apre il microfono, non carica modelli, non avvia né riavvia il daemon, salvo dopo il consenso al microfono, e finisce sempre.
+- `doctor` controlla, in quest'ordine: versioni, daemon, avvio al login, configurazione, permesso del microfono, microfono, modello predefinito, GPU, percorsi. Ogni voce è `ok`, `warning`, `problem` o `unknown`, con il rimedio, e nessuna ne nasconde un'altra: ciò che il daemon non dice, perché è fermo, bloccato o di un'altra versione, lo dice `local-dict-ai-daemon --examine`, eseguito per l'occasione. Non apre il microfono, non carica modelli, non avvia né riavvia il daemon, salvo dopo il consenso al microfono, e finisce sempre.
   - Exit code: quello che darebbe `listen` per il primo `problem`; senza problemi, quello della prima voce `unknown` che potrebbe impedire di dettare; altrimenti 0, anche con `warning`. Un daemon fermo che `listen` può avviare è un `warning`.
   - `--format json` scrive un oggetto `{"checks": [{"check", "status", "message", "remedy", "error_kind"}], "paths": {"configuration", "models", "log"}}`, con ogni voce una volta sola e nell'ordine detto. `message` e `remedy` sono per le persone e possono cambiare. La forma è documentata in `crates/ldict-proto/src/doctor.rs`.
   - Su macOS il permesso si chiede solo in formato testo e con stdin, stdout e stderr su un terminale; altrimenti `doctor` dice come fare. Né testo dettato né termini del vocabolario compaiono mai.
+- `update` installa l'ultima release su GitHub, se la sua versione è maggiore, e riavvia il daemon; `--check` dice solo se c'è. È l'unico comando che cerca aggiornamenti, e solo quando lo si esegue. `docs/release.md`.
+  - Rifiuta con 4 durante una dettatura. Una release non raggiungibile o non utilizzabile dà 6, senza cambiare nulla. Se il nuovo daemon non risponde tornano i programmi di prima, ed è 70.
+  - macOS: solo dal bundle installato, altrimenti gli errori di `service`. Firma con il certificato locale, così il permesso del microfono resta.
+  - `--format json`: righe di avanzamento come `pull`, poi `{"state", "installed", "latest"}`, con `state` `up_to_date`, `available` o `updated`.
 - `status` mostra id, PID del client ed età della sessione in corso, e il dispositivo su cui è caricato il modello (`model_device`).
 - L'output è sempre UTF-8 senza BOM, qualunque sia la code page della console.
 
@@ -173,7 +179,7 @@ Eventi di `listen --format jsonl`:
 | 3 | Daemon irraggiungibile o in chiusura, o protocollo non allineato: non è partito nulla, si può ritentare | No |
 | 4 | Occupato: altra sessione in corso, modello in uso o altro comando sullo stesso modello | No |
 | 5 | Microfono negato, non ancora autorizzato, assente o ambiguo, o elenco dei microfoni non disponibile | No |
-| 6 | Modello non disponibile (non scaricato o non caricabile, lingua non supportata, GPU inesistente) o download fallito | No |
+| 6 | Modello non disponibile (non scaricato o non caricabile, lingua non supportata, GPU inesistente), o download fallito, anche di una release | No |
 | 7 | Troncato alla durata massima | Sì, parziale |
 | 8 | Guasto audio a sessione aperta | Sì, parziale |
 | 9 | `stop` o `cancel` senza sessione corrispondente | No |
@@ -258,4 +264,3 @@ Script di build che produce il bundle `.app` firmato e lo zip Windows, pagina di
 
 - Cattura audio: `handy-recorder` 0.1.2 adottato con riserva (`docs/spikes/02-runtime-windows.md`); manca la prova con un microfono fisico, il ripiego resta cpal + rubato.
 - Modello di default: Parakeet v3 come da requisiti, salvo esito dello spike 3.
-- Nomi definitivi di CLI e daemon.

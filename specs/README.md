@@ -41,4 +41,5 @@ Fuori dal repo, sempre: modelli GGUF, audio, corpus vocale, certificati e chiavi
 | 16 servizio macOS e avvio automatico | Mac | 15 | integrata; mancano le prove dell'utente in `docs/macos.md` |
 | 17 idle unload, silenzio finale, stdin | PC-HOME | 15 | integrata |
 | 18 consegna su Windows e pagina per le applicazioni | PC-HOME | 17 | integrata; installazione reale da provare |
-| 19 `ldict doctor` | Mac | 16, 17 | integrata; mancano le prove dell'utente |
+| 19 comando `doctor` | Mac | 16, 17 | integrata; mancano le prove dell'utente |
+| 20 rinomina in `local-dict-ai` | PC-HOME | 19 | da integrare; poi il passaggio delle installazioni e le prove dell'utente |

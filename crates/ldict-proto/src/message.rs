@@ -1,4 +1,4 @@
-//! Messages exchanged by `ldict` and `ldictd`.
+//! Messages exchanged by `local-dict-ai` and `local-dict-ai-daemon`.
 //!
 //! One connection carries one command. The client sends one [`Request`] and
 //! reads [`Reply`] values up to the terminal one:
@@ -23,8 +23,8 @@
 //! closing it cancels the session. The same goes for a `PullModel`, which can be
 //! resumed. If the connection ends before the terminal reply, the daemon died.
 //!
-//! `ldictd --examine` prints the replies to an `Examine` on its stdout, for when
-//! there is no daemon to ask.
+//! `local-dict-ai-daemon --examine` prints the replies to an `Examine` on its
+//! stdout, for when there is no daemon to ask.
 //!
 //! New commands and fields are added here, together with a new
 //! [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION); there is no negotiation.

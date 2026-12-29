@@ -1,16 +1,18 @@
-//! What crosses a process boundary: the private protocol between `ldict` and
-//! `ldictd`, and the parts of it that the CLI republishes as its public
-//! contract.
+//! What crosses a process boundary: the private protocol between
+//! `local-dict-ai` and `local-dict-ai-daemon`, and the parts of it that the CLI
+//! republishes as its public contract.
 //!
 //! | Module | Stability |
 //! |---|---|
-//! | [`devices`] | Public: printed verbatim by `ldict devices list --format json` |
-//! | [`doctor`] | Public: printed verbatim by `ldict doctor --format json` |
-//! | [`event`] | Public: printed verbatim by `ldict listen --format jsonl` |
-//! | [`exit`] | Public: the exit codes of `ldict` |
-//! | [`models`] | Public: printed verbatim by `ldict models` with `--format json` |
+//! | [`devices`] | Public: printed verbatim by `local-dict-ai devices list --format json` |
+//! | [`doctor`] | Public: printed verbatim by `local-dict-ai doctor --format json` |
+//! | [`event`] | Public: printed verbatim by `local-dict-ai listen --format jsonl` |
+//! | [`exit`] | Public: the exit codes of `local-dict-ai` |
+//! | [`models`] | Public: printed verbatim by `local-dict-ai models` with `--format json` |
+//! | [`names`] | Public: the names of the programs |
 //! | [`options`] | Public: the limits of the options |
-//! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`]; except [`StatusReport`], printed verbatim by `ldict status --format json` |
+//! | [`update`] | Public: printed verbatim by `local-dict-ai update --format json` |
+//! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`]; except [`StatusReport`], printed verbatim by `local-dict-ai status --format json` |
 //! | [`codec`] | Private, except that the version stays readable by every version |
 //!
 //! This crate is the base of the workspace. It performs no I/O.
@@ -22,7 +24,9 @@ pub mod event;
 pub mod exit;
 pub mod message;
 pub mod models;
+pub mod names;
 pub mod options;
+pub mod update;
 
 pub use devices::InputDevice;
 pub use doctor::{Check, CheckName, CheckStatus, Diagnosis, FilePaths, Permission};
@@ -32,6 +36,7 @@ pub use message::{
     ListenRequest, ModelState, ProgramInfo, Reply, Request, SessionStatus, StatusReport,
 };
 pub use models::{ModelFile, ModelInfo, PullProgress};
+pub use update::{UpdateReport, UpdateState};
 
 /// Version of the private protocol. Bump it on every incompatible change to
 /// [`message`], [`event`], [`models`], [`devices`] or [`doctor`]; peers with different
