@@ -131,7 +131,7 @@ pub enum ErrorKind {
     DaemonUnreachable,
     /// CLI and daemon speak different protocol versions; nothing was started.
     ProtocolMismatch,
-    /// Another session is in progress.
+    /// Another session is in progress, or something else is using the model.
     Busy,
     /// Microphone access is denied.
     MicDenied,
@@ -139,7 +139,7 @@ pub enum ErrorKind {
     MicNotDetermined,
     /// No usable input device, or it could not be opened.
     MicUnavailable,
-    /// A model is missing or cannot be loaded.
+    /// A model is missing, or cannot be loaded or downloaded.
     ModelUnavailable,
     /// Capture broke while the session was open.
     AudioFault,
@@ -149,7 +149,7 @@ pub enum ErrorKind {
     Engine,
     /// Any other failure, including a daemon that dies during a session.
     Internal,
-    /// The session was cancelled.
+    /// The session, or the download, was cancelled.
     Cancelled,
 }
 

@@ -8,6 +8,9 @@
 //! | `Listen` | `Event`, any number | `Event(End)` |
 //! | `Stop`, `Cancel` | | `Done` |
 //! | `Status` | | `Status` |
+//! | `ListModels` | | `Models` |
+//! | `PullModel` | `Pull`, any number | `Done` |
+//! | `RemoveModel`, `SetDefaultModel` | | `Done` |
 //! | any, or unreadable | | `Error` |
 //!
 //! A `listen` that was understood is always refused with an `End`, so that
@@ -15,8 +18,8 @@
 //! cannot be read, for example because of its version.
 //!
 //! The client keeps the connection of a `listen` open for the whole session:
-//! closing it cancels the session. If the connection ends before the terminal
-//! reply, the daemon died.
+//! closing it cancels the session. The same goes for a `PullModel`, which can be
+//! resumed. If the connection ends before the terminal reply, the daemon died.
 //!
 //! New commands and fields are added here, together with a new
 //! [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION); there is no negotiation.
@@ -26,6 +29,7 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{ErrorKind, ListenEvent, SessionId};
+use crate::models::{ModelInfo, PullProgress};
 
 /// A command sent by the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +49,23 @@ pub enum Request {
     },
     /// Describe the daemon.
     Status,
+    /// Describe every model of the catalog.
+    ListModels,
+    /// Download a model, or verify the one that is there.
+    PullModel {
+        /// Id in the catalog.
+        id: String,
+    },
+    /// Delete the file of a model and any unfinished download.
+    RemoveModel {
+        /// Id in the catalog.
+        id: String,
+    },
+    /// Use a model for the sessions that do not choose one.
+    SetDefaultModel {
+        /// Id in the catalog.
+        id: String,
+    },
 }
 
 /// Parameters of a session. `None` means the default of the daemon.
@@ -58,7 +79,7 @@ pub struct ListenRequest {
     pub stop_keywords: Vec<String>,
     /// Leave the stop keyword in the text.
     pub keep_keyword: bool,
-    /// Absolute path of a GGUF file.
+    /// Id in the catalog, or absolute path of a GGUF file.
     pub model: Option<String>,
     /// Maximum duration of the session, in milliseconds of audio.
     pub max_duration_ms: Option<NonZeroU64>,
@@ -78,6 +99,10 @@ pub enum Reply {
     Done,
     /// Answer to `status`.
     Status(StatusReport),
+    /// The catalog, in its order.
+    Models(Vec<ModelInfo>),
+    /// How far a download has got.
+    Pull(PullProgress),
     /// The command failed, or could not be read.
     Error {
         /// Class of the error; decides the exit code.
