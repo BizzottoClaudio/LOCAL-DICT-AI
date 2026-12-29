@@ -184,6 +184,8 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 5. Scollegare il device e sospendere la macchina a sessione aperta.
 6. Windows: interruttore privacy del microfono disattivato; Smart App Control con binari non firmati; GPU scelta mostrata da `doctor`.
 7. Aggiornamento dei binari con il daemon in esecuzione.
+8. Windows, `scripts/windows/build.ps1` con `LDICT_HOME` e `-Destination` temporanei, senza toccare il registro: `install` due volte, con il daemon di un'altra cartella in esecuzione; `update` con un `ldictd.exe` che non parte e con un `config.toml` sbagliato, poi `rollback`; `update` e `uninstall` con una dettatura in corso; alla fine restano solo i dati.
+9. Esempi di `docs/integrazione.md` eseguiti contro il daemon a copione.
 
 ## Dove gira cosa
 
@@ -206,4 +208,4 @@ Il corpus è la voce dell'utente: non va nel repo né su runner ospitati.
 | M2 | Ciclo di vita dei modelli, proprietà del download, selezione GPU | Livello 3 sui quattro modelli, su CPU e GPU |
 | M3 | Avvio automatico, versione di protocollo, schema JSON dei comandi | Voci 2, 3, 6, 7 della checklist |
 | M4 | Idle unload con orologio finto, `--silence-timeout`, `--cancel-on-stdin-eof` | CI verde; livello 3 ripetuto |
-| M5 | Test dello script di build | Checklist completa sui binari consegnati |
+| M5 | Voci 8 e 9 della checklist | Checklist completa sui binari consegnati |
