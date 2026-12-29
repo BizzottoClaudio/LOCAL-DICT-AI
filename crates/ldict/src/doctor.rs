@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use ldict_ipc::paths::Paths;
 use ldict_ipc::{ConnectError, NativeTransport, Transport};
+use ldict_proto::names::{CLI, DAEMON};
 use ldict_proto::{
     Check, CheckName, CheckStatus, Diagnosis, ErrorKind, ExitCode, FilePaths, ProgramInfo, Reply,
     Request,
@@ -84,8 +85,8 @@ fn examine(paths: &Paths) -> Diagnosis {
         let found = daemon.as_ref().and_then(|daemon| daemon.check(name));
         found.or_else(|| program.check(name)).unwrap_or_else(|| {
             let message = match &program.failure {
-                Some(failure) => format!("ldictd does not tell: {}", failure.message),
-                None => "ldictd does not tell".into(),
+                Some(failure) => format!("{DAEMON} does not tell: {}", failure.message),
+                None => format!("{DAEMON} does not tell"),
             };
             Check::unknown(name, Some(ErrorKind::Internal), message)
         })
@@ -244,33 +245,29 @@ fn ask_program() -> Answer {
 
 fn versions(daemon: Option<&Answer>, program: &Answer) -> Check {
     const NAME: CheckName = CheckName::Versions;
+    let reinstall = service::reinstall();
     let (answer, name, remedy) = match daemon {
         // The installed one may be of another version, too.
         Some(daemon) => (
             daemon,
-            "the running ldictd",
-            "run `ldict service restart`; if it is not enough, install ldict and ldictd together, \
-             again",
+            format!("the running {DAEMON}"),
+            format!("run `{CLI} service restart`; if it is not enough, {reinstall}"),
         ),
-        None => (
-            program,
-            "ldictd",
-            "install ldict and ldictd together, again",
-        ),
+        None => (program, DAEMON.to_owned(), reinstall),
     };
     match (&answer.program, &answer.failure) {
         (Some(ProgramInfo { version, .. }), _) if version == VERSION => {
-            Check::ok(NAME, format!("ldict {VERSION}, {name} {version}"))
+            Check::ok(NAME, format!("{CLI} {VERSION}, {name} {version}"))
         }
         (Some(ProgramInfo { version, .. }), _) => {
-            Check::warning(NAME, format!("ldict {VERSION}, {name} {version}"), remedy)
+            Check::warning(NAME, format!("{CLI} {VERSION}, {name} {version}"), remedy)
         }
         (None, Some(failure)) if failure.error_kind == ErrorKind::ProtocolMismatch => {
             Check::problem(
                 NAME,
                 failure.error_kind,
                 format!(
-                    "ldict {VERSION} and {name} do not match: {}",
+                    "{CLI} {VERSION} and {name} do not match: {}",
                     failure.message
                 ),
                 remedy,
@@ -279,7 +276,7 @@ fn versions(daemon: Option<&Answer>, program: &Answer) -> Check {
         (None, _) => Check::unknown(
             NAME,
             None,
-            format!("ldict {VERSION}, {name} does not tell its version"),
+            format!("{CLI} {VERSION}, {name} does not tell its version"),
         ),
     }
 }
@@ -301,7 +298,7 @@ fn reachable(daemon: Option<&Answer>) -> Check {
                 NAME,
                 ErrorKind::DaemonUnreachable,
                 format!("it is there, but does not work: {reason}"),
-                "run `ldict service restart`",
+                format!("run `{CLI} service restart`"),
             )
         }
     }

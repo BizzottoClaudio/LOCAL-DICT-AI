@@ -16,6 +16,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ldict_engine::microphone::{permission, request_permission};
+use ldict_proto::names::DAEMON;
 
 /// How long the user has to answer the prompt.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -38,7 +39,7 @@ pub fn command() -> Result<bool, Box<dyn Error>> {
     if argument == "--microphone-permission" {
         writeln!(io::stdout(), "{}", permission())?;
         if is_borrowed() {
-            writeln!(io::stderr(), "ldictd: {BORROWED}")?;
+            writeln!(io::stderr(), "{DAEMON}: {BORROWED}")?;
         }
     } else if argument == "--request-microphone" {
         if is_borrowed() {

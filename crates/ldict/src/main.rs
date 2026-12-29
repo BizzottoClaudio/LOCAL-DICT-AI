@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use ldict_ipc::paths::Paths;
+use ldict_proto::names::CLI;
 use ldict_proto::{ErrorKind, ExitCode, ModelState, Reply, Request, SessionId, StatusReport};
 use serde::Serialize;
 
@@ -52,7 +53,7 @@ fn main() -> std::process::ExitCode {
 /// Writes a message for a person to stderr.
 fn diagnose(message: impl Display) {
     // `eprintln` panics if nobody can read it.
-    let _ = writeln!(io::stderr(), "ldict: {message}");
+    let _ = writeln!(io::stderr(), "{CLI}: {message}");
 }
 
 /// Writes to stdout at once. The bytes are UTF-8 whatever the code page.

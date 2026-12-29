@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use ldict_ipc::paths::{HOME_VARIABLE, Paths};
 use ldict_ipc::{BindError, NativeTransport};
+use ldict_proto::names::{APPLICATION, CLI, DAEMON};
 use ldict_proto::{Check, CheckName, CheckStatus, ErrorKind, Permission};
 use rustix::io::Errno;
 use rustix::process::{Pid, geteuid, test_kill_process};
@@ -143,7 +144,7 @@ fn stop(job: &Job) -> Result<(), Failure> {
 
 /// The daemon that belongs to this program.
 pub fn daemon_program() -> Result<PathBuf, Failure> {
-    Ok(this_program()?.with_file_name("ldictd"))
+    Ok(this_program()?.with_file_name(DAEMON))
 }
 
 /// The same, which must be in a bundle.
@@ -209,8 +210,8 @@ pub fn stopped() -> Check {
     match Job::new().program() {
         Ok(Some(program)) if program.exists() => Check::warning(
             NAME,
-            "not running, but `ldict listen` starts it",
-            "to start it now, run `ldict service start`",
+            format!("not running, but `{CLI} listen` starts it"),
+            format!("to start it now, run `{CLI} service start`"),
         ),
         Ok(Some(program)) => problem(
             format!("not running, and {} is missing", program.display()),
@@ -251,7 +252,7 @@ pub fn autostart(paths: &Paths) -> Check {
             NAME,
             "installed, but launchd did not load it",
             format!(
-                "in System Settings, General, Login Items & Extensions, allow LDict; then {}",
+                "in System Settings, General, Login Items & Extensions, allow {APPLICATION}; then {}",
                 install_remedy()
             ),
         );
@@ -264,7 +265,7 @@ pub fn autostart(paths: &Paths) -> Check {
     match job.installed_plist(paths) {
         Ok(expected) if expected.as_bytes() != plist => Check::warning(
             NAME,
-            format!("installed by another copy or version of ldict: {program_}"),
+            format!("installed by another copy or version of {CLI}: {program_}"),
             format!("to use this one, {}", install_remedy()),
         ),
         _ => Check::ok(NAME, program_.to_string()),
@@ -272,7 +273,7 @@ pub fn autostart(paths: &Paths) -> Check {
 }
 
 fn install_remedy() -> String {
-    let command = install_command().unwrap_or_else(|_| "ldict service install".into());
+    let command = install_command().unwrap_or_else(|_| format!("{CLI} service install"));
     format!("run {command}")
 }
 
@@ -290,7 +291,7 @@ pub fn permission(seen: Option<Check>) -> Check {
             NAME,
             ErrorKind::MicNotDetermined,
             "authorized, but the daemon started before that and does not see it",
-            "run `ldict service restart`",
+            format!("run `{CLI} service restart`"),
         ),
         (Ok(permission), _) => permission.check(),
         (Err(_), Some(seen)) => seen,
@@ -304,15 +305,15 @@ pub fn permission(seen: Option<Check>) -> Check {
 fn current_permission() -> Result<Permission, Failure> {
     let process = OneShot::start("--microphone-permission")?;
     if !wait_until(LAUNCHCTL_LIMIT, || process.has_ended()) {
-        return Err(internal(
-            "the installed ldictd does not tell the permission",
-        ));
+        return Err(internal(format_args!(
+            "the installed {DAEMON} does not tell the permission"
+        )));
     }
     let output = process.output();
     let permission = output.lines().next().and_then(Permission::parse);
     permission.ok_or_else(|| {
         internal(format_args!(
-            "the installed ldictd does not tell the permission: {}",
+            "the installed {DAEMON} does not tell the permission: {}",
             output.trim()
         ))
     })
@@ -330,7 +331,9 @@ pub fn request_microphone() -> Result<(), Failure> {
     ctrlc::set_handler(move || same.store(true, Ordering::SeqCst)).map_err(internal)?;
 
     let request = OneShot::start("--request-microphone")?;
-    diagnose("macOS is asking to let LDict use the microphone: answer within two minutes");
+    diagnose(format_args!(
+        "macOS is asking to let {APPLICATION} use the microphone: answer within two minutes"
+    ));
     let start = Instant::now();
     let permission = loop {
         // Before looking at the permission: the answer comes first.

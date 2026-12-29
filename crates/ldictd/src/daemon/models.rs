@@ -13,6 +13,7 @@ use std::sync::mpsc::Sender;
 
 use ldict_core::session::ClientId;
 use ldict_models::{Backend, Error, Model, Progress, SUGGESTED, State, Store};
+use ldict_proto::names::CLI;
 use ldict_proto::{ErrorKind, ModelFile, ModelInfo, PullProgress, Reply, StopReason};
 
 use super::{Message, Panicked, contain, spawn};
@@ -39,7 +40,7 @@ impl Refusal {
         let id = model.id;
         Self::new(
             ErrorKind::ModelUnavailable,
-            format!("the model {id} is not downloaded: run `ldict models pull {id}`"),
+            format!("the model {id} is not downloaded: run `{CLI} models pull {id}`"),
         )
     }
 
@@ -71,8 +72,8 @@ impl From<Refusal> for StopReason {
 /// What to do when no model was ever chosen.
 pub fn suggestion() -> String {
     format!(
-        "run `ldict models pull {SUGGESTED}`, then `ldict models default {SUGGESTED}`; \
-         `ldict models list` shows the others"
+        "run `{CLI} models pull {SUGGESTED}`, then `{CLI} models default {SUGGESTED}`; \
+         `{CLI} models list` shows the others"
     )
 }
 

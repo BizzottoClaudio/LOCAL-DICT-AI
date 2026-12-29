@@ -6,6 +6,7 @@ use std::path;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use ldict_proto::names::CLI;
 use ldict_proto::options::{check_language, check_term};
 use ldict_proto::{ListenRequest, SessionId};
 
@@ -13,7 +14,7 @@ use crate::link::Start;
 
 /// Local dictation: turns speech into text.
 #[derive(Debug, Parser)]
-#[command(name = "ldict", version)]
+#[command(name = CLI, version)]
 pub struct Arguments {
     #[command(subcommand)]
     pub command: Command,

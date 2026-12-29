@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use ldict_ipc::NativeTransport;
 use ldict_ipc::paths::Paths;
 use ldict_ipc::windows::{Process, Stopped};
+use ldict_proto::names::{CLI, DAEMON};
 use ldict_proto::{Check, CheckName, ErrorKind};
 use windows_registry::CURRENT_USER;
 
@@ -104,7 +105,7 @@ fn stop(transport: &NativeTransport) -> Result<(), Failure> {
 /// The daemon that belongs to this program.
 pub fn daemon_program() -> Result<PathBuf, Failure> {
     std::env::current_exe()
-        .map(|program| program.with_file_name("ldictd.exe"))
+        .map(|program| program.with_file_name(format!("{DAEMON}.exe")))
         .map_err(internal)
 }
 
@@ -114,14 +115,14 @@ pub fn stopped() -> Check {
     match daemon_program() {
         Ok(program) if program.exists() => Check::warning(
             NAME,
-            "not running, but `ldict listen` starts it",
-            "to start it now, run `ldict service start`",
+            format!("not running, but `{CLI} listen` starts it"),
+            format!("to start it now, run `{CLI} service start`"),
         ),
         Ok(program) => Check::problem(
             NAME,
             ErrorKind::DaemonUnreachable,
             format!("not running, and {} is missing", program.display()),
-            "install ldict and ldictd together, again",
+            super::reinstall(),
         ),
         Err(failure) => Check::unknown(NAME, Some(failure.error_kind), failure.message),
     }
@@ -137,7 +138,11 @@ pub fn autostart(_paths: &Paths) -> Check {
     let registered = match value(RUN_KEY).and_then(String::try_from) {
         Ok(command) => command,
         Err(error) if error.code().0 == NOT_FOUND => {
-            return Check::warning(NAME, "not registered", "run `ldict service install`");
+            return Check::warning(
+                NAME,
+                "not registered",
+                format!("run `{CLI} service install`"),
+            );
         }
         Err(error) => {
             return Check::unknown(NAME, None, format!("cannot read the registry: {error}"));
@@ -148,7 +153,7 @@ pub fn autostart(_paths: &Paths) -> Check {
         return Check::warning(
             NAME,
             format!("it starts another daemon: {registered}"),
-            "to use the one of this ldict, run `ldict service install`",
+            format!("to use the one of this {CLI}, run `{CLI} service install`"),
         );
     }
     if value(APPROVED_KEY).is_ok_and(|state| state.first().is_some_and(|byte| byte % 2 == 1)) {

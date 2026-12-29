@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ldict_ipc::paths::Paths;
 use ldict_ipc::{BindError, ConnectError, Connection, NativeTransport, Transport};
+use ldict_proto::names::{CLI, DAEMON};
 use ldict_proto::{ErrorKind, ExitCode};
 
 use crate::arguments::ServiceCommand;
@@ -37,6 +38,11 @@ const START_LIMIT: Duration = Duration::from_secs(20);
 /// time.
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
 const LONGEST_PAUSE: Duration = Duration::from_millis(250);
+
+/// What to do if the two programs are not those of the same installation.
+pub fn reinstall() -> String {
+    format!("install {CLI} and {DAEMON} together, again")
+}
 
 pub fn run(command: ServiceCommand) -> ExitCode {
     match execute(command) {

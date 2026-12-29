@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ldict_proto::names::CLI;
 use ldict_proto::{ErrorKind, ExitCode, PullProgress, Reply, Request, UpdateReport, UpdateState};
 use sha2::{Digest, Sha256};
 
@@ -112,11 +113,11 @@ fn describe(report: &UpdateReport) -> String {
         latest,
     } = report;
     match state {
-        UpdateState::UpToDate => format!("ldict {installed} is up to date"),
+        UpdateState::UpToDate => format!("{CLI} {installed} is up to date"),
         UpdateState::Available => {
-            format!("ldict {latest} is available, {installed} is installed: run `ldict update`")
+            format!("{CLI} {latest} is available, {installed} is installed: run `{CLI} update`")
         }
-        UpdateState::Updated => format!("updated to ldict {installed}"),
+        UpdateState::Updated => format!("updated to {CLI} {installed}"),
     }
 }
 
@@ -278,13 +279,14 @@ fn execute(command: &mut Command) -> Result<(), String> {
         }
         return Ok(());
     }
+    let client = format!("{CLI}: ");
     let lines: Vec<&str> = stderr
         .lines()
         // It is how `codesign` says that everything is fine.
         .filter(|line| !line.ends_with(": replacing existing signature"))
         .map(|line| {
             let message = line.strip_prefix("error: ");
-            message.or(line.strip_prefix("ldict: ")).unwrap_or(line)
+            message.or(line.strip_prefix(&client)).unwrap_or(line)
         })
         .collect();
     Err(if lines.is_empty() {

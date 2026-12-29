@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use ldict_engine::{CPU, DeviceList, Gpu, LoadError};
 use ldict_models::{Backend, State, Store};
+use ldict_proto::names::CLI;
 use ldict_proto::{Check, CheckName, ErrorKind, ProgramInfo};
 
 use super::devices::{self, Choice};
@@ -71,14 +72,14 @@ impl Examiner {
             (Some(_), Ok(_)) => Check::warning(
                 NAME,
                 "valid, but changed after the daemon started, which still uses the earlier one",
-                "run `ldict service restart`",
+                format!("run `{CLI} service restart`"),
             ),
             (Some(_), Err(error)) => Check::warning(
                 NAME,
                 format!(
                     "{error}\nThe daemon still uses the earlier one, but it will not start again"
                 ),
-                format!("{correct}, then run `ldict service restart`"),
+                format!("{correct}, then run `{CLI} service restart`"),
             ),
         };
         (self.running.clone(), check)
@@ -113,7 +114,7 @@ impl Examiner {
             Ok(State::Present) => Check::ok(NAME, format!("{id}, downloaded")),
             Ok(State::Absent | State::Partial { .. }) => problem(
                 format!("{id} is not downloaded"),
-                format!("run `ldict models pull {id}`"),
+                format!("run `{CLI} models pull {id}`"),
             ),
             Err(error) => {
                 let refusal = models::unreadable(&error);
@@ -202,8 +203,10 @@ impl Examiner {
             Some(model) if device == CPU && model.min_backend == Backend::Gpu => Check::warning(
                 NAME,
                 format!("none: {} is too slow on the CPU", model.id),
-                "choose a smaller model with `ldict models default`, or another `gpu` in the \
-                 configuration",
+                format!(
+                    "choose a smaller model with `{CLI} models default`, or another `gpu` in the \
+                     configuration"
+                ),
             ),
             _ if device == CPU => Check::ok(NAME, "none: the models run on the CPU"),
             _ => Check::ok(NAME, device),

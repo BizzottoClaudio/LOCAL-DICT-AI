@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::ErrorKind;
 use crate::exit::ExitCode;
+use crate::names::{APPLICATION, CLI};
 
 /// Everything that `ldict doctor` found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,16 +207,18 @@ impl Permission {
                 ErrorKind::MicDenied,
                 self.to_string(),
                 if cfg!(windows) {
-                    "in Settings, Privacy & security, Microphone, let desktop apps access it"
+                    "in Settings, Privacy & security, Microphone, let desktop apps access it".into()
                 } else {
-                    "in System Settings, Privacy & Security, Microphone, allow LDict"
+                    format!(
+                        "in System Settings, Privacy & Security, Microphone, allow {APPLICATION}"
+                    )
                 },
             ),
             Self::NotDetermined => Check::problem(
                 NAME,
                 ErrorKind::MicNotDetermined,
                 "macOS has not asked for it yet",
-                "run `ldict doctor` in a terminal, and answer the request of macOS",
+                format!("run `{CLI} doctor` in a terminal, and answer the request of macOS"),
             ),
             Self::Unknown => Check::unknown(
                 NAME,

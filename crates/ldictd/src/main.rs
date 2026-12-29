@@ -27,6 +27,7 @@ use ldict_ipc::{NativeTransport, Transport};
 use ldict_models::Store;
 use ldict_proto::Reply;
 use ldict_proto::codec::encode;
+use ldict_proto::names::DAEMON;
 
 use config::Config;
 use daemon::examine::{self, Examiner};
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
             // The CLI that started it looks for this line, to tell the reason.
             log::error!("process {}: {error}", std::process::id());
             // `eprintln` panics if nobody can read it.
-            let _ = writeln!(io::stderr(), "ldictd: {error}");
+            let _ = writeln!(io::stderr(), "{DAEMON}: {error}");
             ExitCode::FAILURE
         }
     }
@@ -60,7 +61,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     logging::start(&paths.log_file())?;
     log::info!(
-        "ldictd {} starting, process {}",
+        "{DAEMON} {} starting, process {}",
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     );

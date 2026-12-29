@@ -53,6 +53,7 @@ use ldict_engine::{
 };
 use ldict_ipc::{Connection, ConnectionWriter, Listener};
 use ldict_models::{Model, Store};
+use ldict_proto::names::CLI;
 use ldict_proto::options::{check_language, check_vocabulary};
 use ldict_proto::{
     End, ErrorKind, ListenEvent, ListenRequest, ModelState, Reply, Request, SessionStatus,
@@ -492,7 +493,7 @@ impl Control {
         self.models.find(id).ok_or_else(|| {
             Refusal::new(
                 ErrorKind::Usage,
-                format!("unknown model {id:?}: `ldict models list` shows the known ones"),
+                format!("unknown model {id:?}: `{CLI} models list` shows the known ones"),
             )
         })
     }

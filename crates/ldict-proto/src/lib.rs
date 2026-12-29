@@ -9,6 +9,7 @@
 //! | [`event`] | Public: printed verbatim by `ldict listen --format jsonl` |
 //! | [`exit`] | Public: the exit codes of `ldict` |
 //! | [`models`] | Public: printed verbatim by `ldict models` with `--format json` |
+//! | [`names`] | Public: the names of the programs |
 //! | [`options`] | Public: the limits of the options |
 //! | [`update`] | Public: printed verbatim by `ldict update --format json` |
 //! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`]; except [`StatusReport`], printed verbatim by `ldict status --format json` |
@@ -23,6 +24,7 @@ pub mod event;
 pub mod exit;
 pub mod message;
 pub mod models;
+pub mod names;
 pub mod options;
 pub mod update;
 
