@@ -42,4 +42,4 @@ Always outside the repo: GGUF models, audio, voice corpus, certificates and keys
 | 17 idle unload, trailing silence, stdin | PC-HOME | 15 | integrated |
 | 18 Windows delivery and page for applications | PC-HOME | 17 | integrated; real installation still to be tried |
 | 19 `doctor` command | Mac | 16, 17 | integrated; the user's tests are missing |
-| 20 rename to `local-dict-ai` | PC-HOME | 19 | integrated; installed on the Mac, the PC-HOME switchover and the user's tests are missing |
+| 20 rename to `local-dict-ai` | PC-HOME | 19 | integrated and installed on both machines; the user's tests are missing |
