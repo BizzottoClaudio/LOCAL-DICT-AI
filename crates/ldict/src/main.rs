@@ -4,6 +4,7 @@
 //! [`ldict_proto`]. Everything else goes to stderr.
 
 mod arguments;
+mod devices;
 mod link;
 mod listen;
 mod models;
@@ -30,6 +31,7 @@ fn main() -> std::process::ExitCode {
             session_id: session.map(SessionId),
         }),
         Command::Status { format } => status(format),
+        Command::Devices(command) => devices::run(command),
         Command::Models(command) => models::run(command),
     };
     code.into()

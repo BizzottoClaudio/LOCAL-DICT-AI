@@ -80,6 +80,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         segmenter: config.segmenter(backends.vad.frame_samples()),
         decode: config.decode(),
         model: config.model,
+        device: config.device,
         config_file: paths.config,
         write_timeout,
     };

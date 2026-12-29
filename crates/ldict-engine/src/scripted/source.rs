@@ -1,25 +1,28 @@
 use std::io::Read;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
+use ldict_proto::{DeviceInfo, InputDevice, SAMPLE_RATE_HZ};
 
 use super::Gate;
-use crate::{AudioEvent, AudioFault, AudioSink, AudioSource, CancelToken, Capture, OpenError};
+use crate::{
+    AudioEvent, AudioFault, AudioSink, AudioSource, CancelToken, Capture, DeviceList, ListError,
+    OpenError, lock,
+};
 
 /// Samples per block, unless chosen with [`ScriptedSource::with_block`].
 const DEFAULT_BLOCK: usize = 480;
 
 /// A microphone that plays a script, as fast as the sink accepts it.
 ///
-/// Every `open` plays the script from the start. After the last step the
+/// Every `open` plays the script from the start, whichever device it opens. After the last step the
 /// device stays open and mute, like one that stalls, until it is closed.
 #[derive(Debug)]
 pub struct ScriptedSource {
     steps: Vec<SourceStep>,
     block: usize,
-    device: DeviceInfo,
+    devices: ScriptedDevices,
     open_error: Option<OpenError>,
     probe: SourceProbe,
 }
@@ -44,10 +47,7 @@ impl ScriptedSource {
         Self {
             steps: steps.into_iter().collect(),
             block: DEFAULT_BLOCK,
-            device: DeviceInfo {
-                id: "scripted".into(),
-                name: "Scripted microphone".into(),
-            },
+            devices: ScriptedDevices::default(),
             open_error: None,
             probe: SourceProbe::default(),
         }
@@ -72,9 +72,65 @@ impl ScriptedSource {
         self
     }
 
+    /// Opens one of these devices instead of the only one of the default.
+    pub fn with_devices(mut self, devices: &ScriptedDevices) -> Self {
+        self.devices = devices.clone();
+        self
+    }
+
     /// A view on the device, to be used after the source has been given away.
     pub fn probe(&self) -> SourceProbe {
         self.probe.clone()
+    }
+}
+
+/// The devices of one or more [`ScriptedSource`]s. The clones share them.
+///
+/// By default there is only one, `scripted`.
+#[derive(Debug, Clone)]
+pub struct ScriptedDevices(Arc<Mutex<Vec<InputDevice>>>);
+
+impl ScriptedDevices {
+    /// These devices are connected.
+    pub fn new(devices: Vec<InputDevice>) -> Self {
+        Self(Arc::new(Mutex::new(devices)))
+    }
+
+    /// From now on these are, instead. An open capture does not notice.
+    pub fn replace(&self, devices: Vec<InputDevice>) {
+        *lock(&self.0) = devices;
+    }
+
+    fn find(&self, id: Option<&str>) -> Result<DeviceInfo, OpenError> {
+        let devices = lock(&self.0);
+        let found = devices.iter().find(|device| match id {
+            Some(id) => device.id == id,
+            None => device.default,
+        });
+        match (found, id) {
+            (Some(device), _) => Ok(DeviceInfo {
+                id: device.id.clone(),
+                name: device.name.clone(),
+            }),
+            (None, Some(_)) => Err(OpenError::NotConnected),
+            (None, None) => Err(OpenError::Unavailable("no default device".into())),
+        }
+    }
+}
+
+impl Default for ScriptedDevices {
+    fn default() -> Self {
+        Self::new(vec![InputDevice {
+            id: "scripted".into(),
+            name: "Scripted microphone".into(),
+            default: true,
+        }])
+    }
+}
+
+impl DeviceList for ScriptedDevices {
+    fn list(&self) -> Result<Vec<InputDevice>, ListError> {
+        Ok(lock(&self.0).clone())
     }
 }
 
@@ -102,10 +158,15 @@ impl SourceProbe {
 }
 
 impl AudioSource for ScriptedSource {
-    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+    fn open(
+        &mut self,
+        device: Option<&str>,
+        sink: AudioSink,
+    ) -> Result<Box<dyn Capture>, OpenError> {
         if let Some(error) = &self.open_error {
             return Err(error.clone());
         }
+        let device = self.devices.find(device)?;
         self.probe.0.opened.fetch_add(1, Ordering::SeqCst);
         let closed = CancelToken::new();
         let player = {
@@ -113,11 +174,15 @@ impl AudioSource for ScriptedSource {
             thread::spawn(move || play(&steps, block, sink, &closed))
         };
         Ok(Box::new(ScriptedCapture {
-            device: self.device.clone(),
+            device,
             closed,
             player: Some(player),
             probe: self.probe.clone(),
         }))
+    }
+
+    fn devices(&self) -> Arc<dyn DeviceList> {
+        Arc::new(self.devices.clone())
     }
 }
 
@@ -251,7 +316,7 @@ mod tests {
         // Twice: every capture plays the script from the start.
         for _ in 0..2 {
             let (sink, heard) = sink();
-            let capture = source.open(sink).unwrap();
+            let capture = source.open(None, sink).unwrap();
             assert_eq!(capture.device().id, "scripted");
             // The sink is dropped with the player, which ends the iteration.
             assert_eq!(
@@ -273,7 +338,7 @@ mod tests {
         let probe = source.probe();
         assert!(!probe.is_open());
         let (sink, heard) = sink();
-        let capture = source.open(sink).unwrap();
+        let capture = source.open(None, sink).unwrap();
         assert_eq!(heard.recv(), Ok(Heard::Samples(vec![0.0])));
         assert!(probe.is_open());
         drop(capture);
@@ -288,11 +353,11 @@ mod tests {
             ScriptedSource::new([SourceStep::Wait(gate.clone()), SourceStep::Silence(1)]);
 
         let (first, heard) = sink();
-        drop(source.open(first).unwrap());
+        drop(source.open(None, first).unwrap());
         assert_eq!(heard.iter().count(), 0);
 
         let (second, heard) = sink();
-        let _capture = source.open(second).unwrap();
+        let _capture = source.open(None, second).unwrap();
         gate.open();
         assert_eq!(heard.recv(), Ok(Heard::Samples(vec![0.0])));
     }
@@ -302,10 +367,32 @@ mod tests {
         let mut source = ScriptedSource::failing(OpenError::PermissionNotDetermined);
         let (sink, _heard) = sink();
         assert_eq!(
-            source.open(sink).err(),
+            source.open(None, sink).err(),
             Some(OpenError::PermissionNotDetermined)
         );
         assert_eq!(source.probe().times_opened(), 0);
+    }
+
+    #[test]
+    fn opens_the_chosen_device_while_it_is_connected() {
+        let device = |id: &str, default| InputDevice {
+            id: id.into(),
+            name: "Same name".into(),
+            default,
+        };
+        let devices = ScriptedDevices::new(vec![device("a", false), device("b", true)]);
+        let mut source = ScriptedSource::new([]).with_devices(&devices);
+        assert_eq!(source.devices().list().unwrap().len(), 2);
+        let mut open = |id| {
+            let capture = source.open(id, sink().0)?;
+            Ok(capture.device().id.clone())
+        };
+        assert_eq!(open(None), Ok("b".into()));
+        assert_eq!(open(Some("a")), Ok("a".into()));
+        devices.replace(vec![device("a", false)]);
+        assert_eq!(open(Some("b")), Err(OpenError::NotConnected));
+        assert!(matches!(open(None), Err(OpenError::Unavailable(_))));
+        assert_eq!(source.probe().times_opened(), 2);
     }
 
     fn wav(

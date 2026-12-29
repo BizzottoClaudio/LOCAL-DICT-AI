@@ -7,7 +7,7 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ldict_engine::microphone::Microphone;
 use ldict_engine::{AudioEvent, AudioFault, AudioSource, OpenError, SystemClock};
@@ -27,13 +27,13 @@ fn delivers_and_closes_twice() {
                 AudioEvent::Failed(fault) => Err(fault),
             });
         });
-        let capture = match microphone.open(sink) {
+        let capture = match microphone.open(None, sink) {
             Ok(capture) => capture,
             // Never the prompt: without permission nothing is opened.
             Err(error @ (OpenError::PermissionDenied | OpenError::PermissionNotDetermined)) => {
                 return skip(&error.to_string());
             }
-            Err(OpenError::Unavailable(reason)) => return skip(&reason),
+            Err(error) => return skip(&error.to_string()),
         };
         assert!(!capture.device().id.is_empty());
         assert!(!capture.device().name.is_empty());
@@ -53,6 +53,29 @@ fn delivers_and_closes_twice() {
             Err(RecvTimeoutError::Disconnected)
         );
     }
+}
+
+/// Opens nothing: it can be run alone, by its name.
+#[test]
+#[ignore = "asks the audio system of this computer"]
+fn lists_the_devices_twice() {
+    let devices = Microphone::new(Arc::new(SystemClock::new())).devices();
+    let list = || {
+        let start = Instant::now();
+        let list = devices.list();
+        let _ = writeln!(io::stderr(), "listed in {:?}", start.elapsed());
+        list
+    };
+    let first = match list() {
+        Ok(first) => first,
+        Err(error) => return skip(&error.to_string()),
+    };
+    if first.is_empty() {
+        return skip("no microphone");
+    }
+    assert!(first.iter().all(|device| !device.id.is_empty()));
+    assert!(first.iter().filter(|device| device.default).count() <= 1);
+    assert_eq!(list(), Ok(first));
 }
 
 /// Not with `eprintln`, which the test harness hides when a test passes.

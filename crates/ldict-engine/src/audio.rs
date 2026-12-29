@@ -1,8 +1,11 @@
-use ldict_proto::{DeviceInfo, ErrorKind};
+use std::sync::Arc;
+
+use ldict_proto::{DeviceInfo, ErrorKind, InputDevice};
 
 /// Where the audio comes from: a microphone, or a script.
 pub trait AudioSource: Send {
-    /// Opens the system default device and starts delivering to `sink`.
+    /// Opens the device with this id, or the system default one, and starts
+    /// delivering to `sink`.
     ///
     /// Checks the permission first and never provokes the system prompt: if
     /// the user has not decided yet, it fails without touching the device.
@@ -15,8 +18,33 @@ pub trait AudioSource: Send {
     /// # Errors
     ///
     /// See [`OpenError`].
-    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError>;
+    fn open(
+        &mut self,
+        device: Option<&str>,
+        sink: AudioSink,
+    ) -> Result<Box<dyn Capture>, OpenError>;
+
+    /// Lists the devices that can be opened, also while this source is busy.
+    fn devices(&self) -> Arc<dyn DeviceList>;
 }
+
+/// The input devices of the system.
+pub trait DeviceList: Send + Sync {
+    /// The devices connected now, in the order of the system. Opens none, and
+    /// never provokes the system prompt.
+    ///
+    /// It can take long if the audio system does not answer.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not tell.
+    fn list(&self) -> Result<Vec<InputDevice>, ListError>;
+}
+
+/// The devices cannot be listed; carries the reason.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("cannot list the microphones: {0}")]
+pub struct ListError(pub String);
 
 /// An open device. Dropping it closes the device.
 ///
@@ -64,6 +92,9 @@ pub enum OpenError {
     /// The user has not been asked yet.
     #[error("access to the microphone has not been authorized yet; run `ldict doctor`")]
     PermissionNotDetermined,
+    /// The device with the requested id is not connected, or not any more.
+    #[error("the microphone is not connected")]
+    NotConnected,
     /// No device, or one that cannot be used.
     #[error("no usable microphone: {0}")]
     Unavailable(String),
@@ -74,7 +105,7 @@ impl From<&OpenError> for ErrorKind {
         match error {
             OpenError::PermissionDenied => Self::MicDenied,
             OpenError::PermissionNotDetermined => Self::MicNotDetermined,
-            OpenError::Unavailable(_) => Self::MicUnavailable,
+            OpenError::NotConnected | OpenError::Unavailable(_) => Self::MicUnavailable,
         }
     }
 }

@@ -10,5 +10,5 @@ mod vad;
 pub use clock::ManualClock;
 pub use engine::{DecodeStep, EngineCall, EngineLog, LoadStep, ScriptedEngine};
 pub use gate::Gate;
-pub use source::{ScriptedSource, SourceProbe, SourceStep, WavError, read_wav};
+pub use source::{ScriptedDevices, ScriptedSource, SourceProbe, SourceStep, WavError, read_wav};
 pub use vad::ScriptedVad;

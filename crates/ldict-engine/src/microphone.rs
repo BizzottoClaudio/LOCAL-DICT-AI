@@ -1,15 +1,20 @@
 //! The real microphone, on top of `handy-recorder`.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use handy_recorder::{
-    AudioChunk, Error, ErrorKind, Permission, Recorder, RecorderConfig, Sink, permission_status,
+    AudioChunk, Error, ErrorKind, Permission, Recorder, RecorderConfig, Sink, list_input_devices,
+    permission_status,
 };
-use ldict_proto::{DeviceInfo, SAMPLE_RATE_HZ};
+use ldict_proto::{DeviceInfo, InputDevice, SAMPLE_RATE_HZ};
 
-use crate::{AudioEvent, AudioFault, AudioSink, AudioSource, Capture, Clock, OpenError, lock};
+use crate::{
+    AudioEvent, AudioFault, AudioSink, AudioSource, Capture, Clock, DeviceList, ListError,
+    OpenError, lock,
+};
 
 /// Longest pause between two blocks of a working microphone. The recorder has
 /// the same limit, but on macOS it does not count the time spent suspended.
@@ -19,7 +24,11 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 /// recorder gives up after 10 seconds, so this only notices a suspension.
 const LONGEST_START: Duration = Duration::from_secs(11);
 
-/// Captures from the default input device of the system, looked up at every
+/// How long the system has to list the devices: as long as the recorder gives
+/// it to open one.
+const LONGEST_LIST: Duration = Duration::from_secs(10);
+
+/// Captures from an input device of the system, looked up at every
 /// [`open`](AudioSource::open).
 ///
 /// A device that is lost, or whose configuration changes, breaks the capture:
@@ -46,13 +55,57 @@ impl fmt::Debug for Microphone {
 }
 
 impl AudioSource for Microphone {
-    fn open(&mut self, sink: AudioSink) -> Result<Box<dyn Capture>, OpenError> {
+    fn open(
+        &mut self,
+        device: Option<&str>,
+        sink: AudioSink,
+    ) -> Result<Box<dyn Capture>, OpenError> {
         permission()?;
-        let capture = start(sink, self.clock.clone(), |config, on_failure| {
+        let capture = start(device, sink, self.clock.clone(), |config, on_failure| {
             Recorder::open_with_failure_handler(config, on_failure)
         })?;
         Ok(Box::new(capture))
     }
+
+    fn devices(&self) -> Arc<dyn DeviceList> {
+        Arc::new(SystemDevices)
+    }
+}
+
+/// The input devices of the system.
+struct SystemDevices;
+
+impl DeviceList for SystemDevices {
+    fn list(&self) -> Result<Vec<InputDevice>, ListError> {
+        let devices = within(LONGEST_LIST, list_input_devices)?;
+        let devices = devices.map_err(|error| ListError(error.to_string()))?;
+        Ok(devices
+            .into_iter()
+            .map(|device| InputDevice {
+                id: device.id,
+                name: device.name,
+                default: device.is_default,
+            })
+            .collect())
+    }
+}
+
+/// Runs an operation that may never end. In that case its thread is lost.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    operation: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ListError> {
+    let (done, outcome) = mpsc::channel();
+    thread::Builder::new()
+        .name("devices".into())
+        .spawn(move || done.send(operation()))
+        .map_err(|error| ListError(error.to_string()))?;
+    outcome.recv_timeout(limit).map_err(|error| {
+        ListError(match error {
+            mpsc::RecvTimeoutError::Timeout => "the audio system does not answer".into(),
+            mpsc::RecvTimeoutError::Disconnected => "unexpected failure".into(),
+        })
+    })
 }
 
 /// Whether this process can use the microphone. Never provokes the prompt.
@@ -92,7 +145,6 @@ fn allowed(permission: Permission) -> Result<(), OpenError> {
 /// device to ask for.
 #[cfg(target_os = "macos")]
 pub fn request_permission(timeout: Duration) -> Result<(), OpenError> {
-    use std::thread;
     use std::time::Instant;
 
     use handy_recorder::CollectingSink;
@@ -116,14 +168,17 @@ pub fn request_permission(timeout: Duration) -> Result<(), OpenError> {
 
 type FailureHandler = Box<dyn FnOnce(Error) + Send>;
 
-/// Opens a recorder with `open` and starts it.
+/// Opens a recorder with `open`, on the device with this id or on the default
+/// one, and starts it.
 fn start(
+    device: Option<&str>,
     sink: AudioSink,
     clock: Arc<dyn Clock>,
     open: impl FnOnce(RecorderConfig, FailureHandler) -> Result<Recorder<Blocks>, Error>,
 ) -> Result<MicrophoneCapture, OpenError> {
     let outlet = Arc::new(Outlet::default());
     let config = RecorderConfig {
+        device: device.map(Into::into),
         sample_rate: Some(SAMPLE_RATE_HZ),
         ..RecorderConfig::speech()
     };
@@ -131,7 +186,11 @@ fn start(
         let outlet = outlet.clone();
         Box::new(move |error: Error| outlet.fail(fault(&error)))
     };
-    let recorder = open(config, on_failure).map_err(|error| open_error(&error))?;
+    let recorder = open(config, on_failure).map_err(|error| match error.kind() {
+        // Without a choice, it means that there is no device at all.
+        ErrorKind::DeviceUnavailable if device.is_some() => OpenError::NotConnected,
+        _ => open_error(&error),
+    })?;
 
     let blocks = Blocks {
         outlet: outlet.clone(),
@@ -264,6 +323,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_list_that_never_comes_is_an_error() {
+        assert_eq!(within(Duration::from_secs(20), || 7), Ok(7));
+        let (_never, forever) = mpsc::channel::<()>();
+        let error = within(Duration::ZERO, move || forever.recv()).unwrap_err();
+        assert!(error.to_string().contains("does not answer"), "{error}");
+        let failed = within(Duration::from_secs(20), || panic!("scripted panic"));
+        assert!(failed.map(|()| ()).is_err());
+    }
+
     #[cfg(feature = "fake-microphone")]
     mod capture {
         use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -299,7 +368,16 @@ mod tests {
             clock: &Arc<ManualClock>,
             sink: AudioSink,
         ) -> Result<MicrophoneCapture, OpenError> {
-            start(sink, clock.clone(), |config, on_failure| {
+            open_by_id(None, device, clock, sink)
+        }
+
+        fn open_by_id(
+            id: Option<&str>,
+            device: &FakeMic,
+            clock: &Arc<ManualClock>,
+            sink: AudioSink,
+        ) -> Result<MicrophoneCapture, OpenError> {
+            start(id, sink, clock.clone(), |config, on_failure| {
                 device.open(config, Some(on_failure), LONG)
             })
         }
@@ -457,6 +535,26 @@ mod tests {
             for error in [FakeError::DeviceNotAvailable, FakeError::DeviceBusy] {
                 assert!(matches!(open(error), OpenError::Unavailable(_)));
             }
+        }
+
+        #[test]
+        fn a_chosen_device_is_opened_or_is_not_connected() {
+            let device = FakeMic::new(SAMPLE_RATE_HZ, 1);
+            let open = |id| open_by_id(Some(id), &device, &Arc::default(), sink().0);
+            let capture = open("fake:mic").unwrap();
+            assert_eq!(capture.device().id, "fake:mic");
+            drop(capture);
+
+            assert_eq!(open("fake:other").err(), Some(OpenError::NotConnected));
+            // It was there when it was chosen.
+            device.fail_next_open(FakeError::DeviceNotAvailable);
+            assert_eq!(open("fake:mic").err(), Some(OpenError::NotConnected));
+            // It is there, but cannot be used.
+            device.fail_next_open(FakeError::DeviceBusy);
+            assert!(matches!(
+                open("fake:mic").err(),
+                Some(OpenError::Unavailable(_))
+            ));
         }
     }
 }

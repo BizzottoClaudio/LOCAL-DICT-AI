@@ -4,6 +4,7 @@
 //!
 //! | Module | Stability |
 //! |---|---|
+//! | [`devices`] | Public: printed verbatim by `ldict devices list --format json` |
 //! | [`event`] | Public: printed verbatim by `ldict listen --format jsonl` |
 //! | [`exit`] | Public: the exit codes of `ldict` |
 //! | [`models`] | Public: printed verbatim by `ldict models` with `--format json` |
@@ -14,20 +15,23 @@
 //! This crate is the base of the workspace. It performs no I/O.
 
 pub mod codec;
+pub mod devices;
 pub mod event;
 pub mod exit;
 pub mod message;
 pub mod models;
 pub mod options;
 
+pub use devices::InputDevice;
 pub use event::{CloseReason, DeviceInfo, End, ErrorKind, ListenEvent, SessionId, StopReason};
 pub use exit::ExitCode;
 pub use message::{ListenRequest, ModelState, Reply, Request, SessionStatus, StatusReport};
 pub use models::{ModelFile, ModelInfo, PullProgress};
 
 /// Version of the private protocol. Bump it on every incompatible change to
-/// [`message`], [`event`] or [`models`]; peers with different versions refuse to talk.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// [`message`], [`event`], [`models`] or [`devices`]; peers with different
+/// versions refuse to talk.
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Sample rate of all audio in the workspace. Audio is always mono `f32`, so
 /// one sample is one unit of session time.
