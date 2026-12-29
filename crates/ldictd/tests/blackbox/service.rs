@@ -25,6 +25,7 @@ use win32job::{ExtendedLimitInfo, Job};
 use windows_registry::CURRENT_USER;
 
 use crate::support::{Daemon, Finished, Home, Process, cli_program, dictation, eventually};
+use crate::update::{Release, pack};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -556,4 +557,91 @@ fn doctor_tells_what_starts_at_login_and_changes_nothing() {
             .unwrap();
         assert_autostart(here, status, "", remedy);
     }
+}
+
+/// The programs of `installation`, by name.
+fn programs(installation: &Installation) -> Vec<(String, Vec<u8>)> {
+    let entries = installation.directory.path().read_dir().unwrap();
+    let mut programs: Vec<_> = entries
+        .map(|entry| entry.unwrap())
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            (name, fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    programs.sort();
+    programs
+}
+
+/// A release with these programs, `ldict.exe` and `ldictd.exe`.
+fn release(client: &[u8], daemon: &[u8]) -> Release {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("ldict.exe"), client).unwrap();
+    fs::write(directory.path().join("ldictd.exe"), daemon).unwrap();
+    Release::new(&pack(directory.path()))
+}
+
+#[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
+fn update_replaces_the_programs_and_restarts_the_daemon() {
+    let installation = Installation::new();
+    let before = programs(&installation);
+    installation.run(&["service", "start"]).assert(0, "");
+    // Left by a `build.ps1` that failed.
+    fs::write(installation.directory.path().join("ldictd.exe.old"), "").unwrap();
+    for round in 1..=2 {
+        let old = installation.daemon();
+        // What follows a program does not change what it does.
+        let new = |(_, program): &(String, Vec<u8>)| [&program[..], &[round]].concat();
+        let (client, daemon) = (new(&before[0]), new(&before[1]));
+        let release = release(&client, &daemon);
+        let mut update = installation.cli(&["update", "--format", "json"]);
+        let update = Process::spawn(release.offer(&mut update)).finish();
+        assert_eq!((update.code, &*update.stderr), (Some(0), ""), "{update:?}");
+        let mut lines = update.events();
+        let report = lines.pop().unwrap();
+        assert_eq!(
+            report,
+            json!({"state": "updated", "installed": "999.0.0", "latest": "999.0.0"})
+        );
+        let last = lines.pop().unwrap();
+        assert_eq!(last["state"], "downloading");
+        assert_eq!(last["bytes"], last["total_bytes"]);
+
+        assert_eq!(old.exit_code(), Some(0));
+        assert_ne!(installation.daemon().id(), old.id());
+        installation
+            .run(&["status"])
+            .assert(0, "session: none\nmodel: not loaded\n");
+        // Besides the client that was running, the only one left.
+        let after = programs(&installation);
+        assert_eq!(after.len(), 3, "{:?}", after.iter().map(|p| &p.0));
+        assert_eq!(after[0], ("ldict.exe".into(), client));
+        assert!(after[1].0.ends_with(".replaced"), "{}", after[1].0);
+        assert_eq!(after[2], ("ldictd.exe".into(), daemon));
+    }
+    assert_eq!(installation.registered(), None);
+}
+
+#[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
+fn update_that_does_not_start_goes_back() {
+    let installation = Installation::new();
+    let before = programs(&installation);
+    let (client, daemon) = (&before[0].1, &before[1].1);
+    // The first does not run at all, the second ends at once.
+    for (release, code, reason) in [
+        (release(b"not a program", daemon), 6, "not usable"),
+        (release(client, client), 70, "the previous one is back"),
+    ] {
+        let mut update = installation.cli(&["update"]);
+        let update = Process::spawn(release.offer(&mut update)).finish();
+        update.assert(code, "");
+        assert!(update.stderr.contains(reason), "{update:?}");
+        assert!(programs(&installation) == before);
+    }
+    // Even if it was not running before.
+    installation
+        .run(&["status"])
+        .assert(0, "session: none\nmodel: not loaded\n");
 }

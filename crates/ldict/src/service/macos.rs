@@ -162,6 +162,17 @@ fn daemon_in_bundle() -> Result<PathBuf, Failure> {
     daemon_program()
 }
 
+/// The bundle of this program, whose daemon is installed.
+pub fn installed_bundle() -> Result<PathBuf, Failure> {
+    refuse_private_home(ErrorKind::Usage)?;
+    let program = daemon_in_bundle()?;
+    Job::new().check_loaded()?;
+    let bundle = program.ancestors().nth(3);
+    bundle
+        .map(Path::to_owned)
+        .ok_or_else(|| internal("no bundle"))
+}
+
 /// What installs the daemon, or loads it again.
 fn install_command() -> Result<String, Failure> {
     let program = this_program()?;

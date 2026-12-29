@@ -17,6 +17,7 @@ ldict-models.workspace = true
 ldict-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [target."cfg(unix)".dependencies]
 rustix = { workspace = true, features = ["event", "fs", "process"] }

@@ -10,6 +10,7 @@
 //! | [`exit`] | Public: the exit codes of `ldict` |
 //! | [`models`] | Public: printed verbatim by `ldict models` with `--format json` |
 //! | [`options`] | Public: the limits of the options |
+//! | [`update`] | Public: printed verbatim by `ldict update --format json` |
 //! | [`message`] | Private: may change together with [`PROTOCOL_VERSION`]; except [`StatusReport`], printed verbatim by `ldict status --format json` |
 //! | [`codec`] | Private, except that the version stays readable by every version |
 //!
@@ -23,6 +24,7 @@ pub mod exit;
 pub mod message;
 pub mod models;
 pub mod options;
+pub mod update;
 
 pub use devices::InputDevice;
 pub use doctor::{Check, CheckName, CheckStatus, Diagnosis, FilePaths, Permission};
@@ -32,6 +34,7 @@ pub use message::{
     ListenRequest, ModelState, ProgramInfo, Reply, Request, SessionStatus, StatusReport,
 };
 pub use models::{ModelFile, ModelInfo, PullProgress};
+pub use update::{UpdateReport, UpdateState};
 
 /// Version of the private protocol. Bump it on every incompatible change to
 /// [`message`], [`event`], [`models`], [`devices`] or [`doctor`]; peers with different

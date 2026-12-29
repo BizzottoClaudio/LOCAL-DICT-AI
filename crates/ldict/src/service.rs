@@ -27,7 +27,7 @@ use windows as system;
 
 pub use system::{autostart, daemon_program, stopped};
 #[cfg(target_os = "macos")]
-pub use system::{permission, request_microphone};
+pub use system::{installed_bundle, permission, request_microphone};
 
 /// How long the daemon can take to listen. Normally it takes a fraction of a
 /// second, but a new program may have to wait for the antivirus.
@@ -39,10 +39,15 @@ const FIRST_PAUSE: Duration = Duration::from_millis(10);
 const LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
 pub fn run(command: ServiceCommand) -> ExitCode {
-    match system::run(command) {
+    match execute(command) {
         Ok(()) => ExitCode::Success,
         Err(failure) => fail(&failure),
     }
+}
+
+/// Like [`run`], without telling the failure.
+pub fn execute(command: ServiceCommand) -> Result<(), Failure> {
+    system::run(command)
 }
 
 fn start_if_needed(transport: &NativeTransport, paths: &Paths) -> Result<(), Failure> {
@@ -120,7 +125,7 @@ pub fn request_microphone() -> Result<(), Failure> {
     Ok(())
 }
 
-fn internal(message: impl Display) -> Failure {
+pub fn internal(message: impl Display) -> Failure {
     Failure {
         error_kind: ErrorKind::Internal,
         message: message.to_string(),

@@ -19,3 +19,4 @@ mod service;
 mod sessions;
 mod stdin;
 mod support;
+mod update;

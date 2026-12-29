@@ -65,18 +65,12 @@ fn pull(id: String, format: ReportFormat, start: Start) -> ExitCode {
         Err(failure) => return fail(&failure),
     };
     cancellation.closes(writer);
-    let mut meter = Meter::default();
+    let mut meter = Meter::new(format);
     loop {
         let failure = match replies.next() {
             Ok(Reply::Pull(progress)) => {
-                match format {
-                    ReportFormat::Text => meter.show(progress),
-                    ReportFormat::Json => {
-                        let line = serde_json::to_string(&progress);
-                        if let Err(error) = print(&line.expect("progress has a JSON form")) {
-                            return output_failed(&error);
-                        }
-                    }
+                if let Err(error) = meter.report(progress) {
+                    return output_failed(&error);
                 }
                 continue;
             }
@@ -111,16 +105,37 @@ fn pull(id: String, format: ReportFormat, start: Start) -> ExitCode {
     }
 }
 
-/// The progress for a person, on stderr: a line that changes in a terminal, or
-/// one line every ten percent elsewhere.
-#[derive(Default)]
-struct Meter {
+/// The progress of a download. For a person, on stderr: a line that changes in a
+/// terminal, or one line every ten percent elsewhere.
+pub struct Meter {
+    format: ReportFormat,
     shown: Option<(&'static str, u64)>,
     /// The cursor is at the end of a line that can still change.
     open: bool,
 }
 
 impl Meter {
+    pub fn new(format: ReportFormat) -> Self {
+        Self {
+            format,
+            shown: None,
+            open: false,
+        }
+    }
+
+    /// Fails only in JSON, which goes to stdout.
+    pub fn report(&mut self, progress: PullProgress) -> io::Result<()> {
+        match self.format {
+            ReportFormat::Text => {
+                self.show(progress);
+                Ok(())
+            }
+            ReportFormat::Json => {
+                print(&serde_json::to_string(&progress).expect("progress has a JSON form"))
+            }
+        }
+    }
+
     fn show(&mut self, progress: PullProgress) {
         let (what, bytes, total) = match progress {
             PullProgress::Downloading { bytes, total_bytes } => ("downloading", bytes, total_bytes),
@@ -154,7 +169,7 @@ impl Meter {
     }
 
     /// Leaves the cursor on a new line.
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         if std::mem::take(&mut self.open) {
             let _ = writeln!(io::stderr());
         }
