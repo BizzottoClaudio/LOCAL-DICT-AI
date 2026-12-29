@@ -404,6 +404,13 @@ impl Daemon {
         self.command(&format!("open {gate}"));
     }
 
+    /// Connects these microphones instead of the current ones.
+    pub fn connect(&mut self, devices: &Value) {
+        let before = self.count("devices");
+        self.command(&format!("devices {devices}"));
+        self.wait("devices", before + 1);
+    }
+
     /// Moves the clock.
     pub fn advance(&mut self, duration: Duration) {
         self.command(&format!("advance {}", duration.as_millis()));

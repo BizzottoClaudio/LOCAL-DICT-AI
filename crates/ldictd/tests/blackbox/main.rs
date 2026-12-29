@@ -5,6 +5,7 @@
 //! Needs both programs and the scripted mode:
 //! `cargo test --workspace --features ldictd/scripted`.
 
+mod devices;
 mod faults;
 mod lifecycle;
 mod models;
