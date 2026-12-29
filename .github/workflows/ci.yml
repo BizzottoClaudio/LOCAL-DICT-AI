@@ -42,9 +42,9 @@ jobs:
       - run: cargo test --package ldictd --locked
       - run: cargo clippy --workspace --all-targets --locked --features ldictd/scripted -- -D warnings
       - run: cargo test --workspace --locked --features ldictd/scripted
-      # They write to the registry, so they are not run unless asked.
-      - if: runner.os == 'Windows'
-        run: "cargo test --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored"
+      # They write to the registry or load jobs into launchd, so they are not
+      # run unless asked.
+      - run: "cargo test --package ldictd --locked --features ldictd/scripted --test blackbox service:: -- --ignored"
       # The real microphone.
       - run: cargo clippy --workspace --all-targets --locked --features ldictd/microphone,ldict-engine/fake-microphone -- -D warnings
       - run: cargo test --package ldict-engine --package ldictd --locked --features ldictd/microphone,ldict-engine/fake-microphone

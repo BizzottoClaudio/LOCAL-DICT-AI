@@ -1,6 +1,6 @@
 # LDict su macOS
 
-Il daemon gira dentro `~/Applications/LDict.app`, avviato da launchd al login. Solo così il permesso del microfono appartiene a LDict e non al terminale. Il bundle è firmato con un certificato creato sul posto, che resta lo stesso fra una build e l'altra: da lui dipende che macOS riconosca LDict dopo un aggiornamento.
+Il daemon gira dentro `~/Applications/LDict.app`, avviato da launchd al login e, se non è in esecuzione, dal primo comando che ne ha bisogno. Solo così il permesso del microfono appartiene a LDict e non al terminale. Il bundle è firmato con un certificato creato sul posto, che resta lo stesso fra una build e l'altra: da lui dipende che macOS riconosca LDict dopo un aggiornamento.
 
 Servono macOS 14.2 o successivo, le Command Line Tools, Rust e CMake (`brew install cmake`). Niente `sudo`.
 
@@ -29,7 +29,7 @@ Dalla radice del repo, in Terminale:
    ~/Applications/LDict.app/Contents/MacOS/ldict models default parakeet-tdt-0.6b-v3
    ```
 
-   Gli altri modelli sono in `ldict models list`. Un GGUF scaricato a mano si indica con il percorso assoluto alla riga `model` di `~/Library/Application Support/ldict/config.toml`, seguita da `scripts/macos/bundle.sh restart`.
+   Gli altri modelli sono in `ldict models list`. Un GGUF scaricato a mano si indica con il percorso assoluto alla riga `model` di `~/Library/Application Support/ldict/config.toml`, seguita da `ldict service restart`.
 
 4. **Dettare**, chiudendo con la keyword e una pausa.
 
@@ -45,10 +45,24 @@ Per scrivere solo `ldict`: `ln -s ~/Applications/LDict.app/Contents/MacOS/ldict`
 
 ## Uso
 
+`listen`, `devices list` e `models` avviano il daemon se non è in esecuzione, salvo `--no-start`; `status`, `stop` e `cancel` no.
+
+| Comando | Che cosa fa |
+|---|---|
+| `ldict service install` | Registra il daemon del bundle in cui si trova `ldict` per l'avvio al login, e lo avvia. Si può ripetere, per esempio dopo aver spostato il bundle |
+| `ldict service uninstall` | Toglie l'avvio al login e ferma il daemon. Bundle, configurazione, modelli e log restano |
+| `ldict service start`, `stop`, `restart` | Avvia, ferma, riavvia. `restart` serve dopo una modifica a `config.toml` |
+
+- `stop` chiude una dettatura in corso restituendo il testo fino a quel punto. Se il daemon non reagisce entro 5 secondi viene terminato.
+- Il daemon fermato riparte al primo comando che ne ha bisogno, o al login: per impedirlo, `uninstall`.
+- Con `LDICT_HOME` impostata questi comandi rifiutano e nessun altro avvia il daemon: quello installato userebbe un'altra directory.
+
+Il resto lo fa lo script del repo:
+
 | Comando di `scripts/macos/bundle.sh` | Che cosa fa |
 |---|---|
 | `update` | Ricompila, sostituisce il bundle e riavvia il daemon. Interrompe un'eventuale dettatura in corso |
-| `restart` | Riavvia il daemon, per esempio dopo una modifica a `config.toml` o se è caduto |
+| `restart` | Come `ldict service restart` |
 | `permission` | Stampa lo stato del permesso, senza chiederlo |
 | `uninstall` | Toglie tutto tranne configurazione, modelli e certificato |
 | `purge` | Toglie anche il certificato: la build successiva sarà un'altra app per macOS e dovrà richiedere il permesso |
@@ -59,7 +73,12 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 
 | Sintomo | Rimedio |
 |---|---|
-| Exit 3, daemon non in esecuzione | `bundle.sh restart`, poi i log in `~/Library/Logs/ldict/` |
+| Exit 3, `the daemon is not running` | `status`, `stop`, `cancel` e `--no-start` non avviano il daemon: `ldict service start` |
+| Exit 3, `the daemon is not installed` | Eseguire il comando indicato dal messaggio |
+| Exit 3, `the daemon ended at once` | Il messaggio dice il motivo, per esempio un errore in `config.toml`, e dov'è il log. Senza motivo, vedere anche `launchd.log` nella stessa cartella |
+| Exit 3, `launchd does not start the daemon` | Il programma mancava o non si poteva eseguire e launchd aspetta a riprovare: `ldict service install` |
+| Exit 3, `the peer speaks protocol version` | È in esecuzione il daemon di un'altra versione: `ldict service restart` |
+| `service install`: `launchd refuses …` | Controllare che LDict sia attivo in Impostazioni di Sistema, Generali, Elementi login ed estensioni |
 | Exit 5, accesso non ancora autorizzato | `bundle.sh authorize` |
 | Exit 5, accesso negato | Impostazioni di Sistema, Privacy e sicurezza, Microfono, LDict |
 | Exit 5, microfono inesistente o nome ambiguo | Il messaggio elenca quelli collegati, come `ldict devices list`: correggere `--device`, o `device` in `config.toml` |
@@ -67,8 +86,19 @@ Per cancellare anche la decisione sul microfono, `tccutil reset Microphone local
 | Exit 8 | Microfono scollegato, riconfigurato o Mac sospeso durante la dettatura. Si riparte con un nuovo `listen` |
 | `listen` non sente nulla | Controllare in `ready` quale microfono è in uso, il dispositivo di ingresso e il livello nelle impostazioni Suono |
 
+## Prove del servizio
+
+Da fare sull'installazione vera; `ldict` è `~/Applications/LDict.app/Contents/MacOS/ldict`.
+
+1. **Aggiornamento** di un'installazione esistente: `scripts/macos/bundle.sh update`. Atteso: `updated`. Poi `scripts/macos/bundle.sh permission`: `authorized`, senza nuove richieste. Una dettatura deve funzionare.
+2. **Login.** Disconnettersi e rientrare senza lanciare comandi `ldict`. Dopo un minuto `ldict status` deve dare exit 0 e `ldict listen --no-start --stop-keyword "fine dettatura"` deve funzionare, microfono compreso. Ripetere dopo un riavvio del Mac.
+3. **Daemon ucciso.** `pkill -9 -x ldictd`, poi `ldict status`: exit 3. Poi `ldict listen --stop-keyword "fine dettatura"`: riparte da solo, con il permesso di LDict e nessuna richiesta a nome del terminale. Ripetere da un'altra applicazione.
+4. **Arresto.** `ldict service stop` durante una dettatura: `listen` stampa il testo dettato ed esce con 70.
+5. **Disinstallazione.** `ldict service uninstall`, uscire e rientrare: `ldict status` dà exit 3 e `ldict listen` dice come installare. `ldict service install` rimette tutto com'era.
+
 ## Sviluppo
 
 - `cargo run -p ldictd --features microphone` funziona, ma il microfono è attribuito al terminale: il log lo segnala. Con `LDICT_HOME` diverso non interferisce con il daemon installato.
+- I test del servizio caricano in launchd lavori `local.ldict.test.…`, con bundle e `HOME` temporanei in `/private/tmp`, e li tolgono anche se falliscono; il nome viene dalla variabile `LDICT_LAUNCHD_LABEL`, che serve solo a questo. Non toccano il daemon installato. Sono esclusi di default e girano nella CI; per lanciarli: `cargo test -p ldictd --features ldictd/scripted --test blackbox service:: -- --ignored`, dopo `cargo build --workspace --features ldictd/scripted`.
 - Test su un microfono finto: `cargo test -p ldict-engine --features fake-microphone`.
 - Test sul microfono vero, che non conserva l'audio e si dichiara `SKIPPED` se mancano dispositivo o permesso: `cargo test -p ldict-engine --features microphone --test microphone -- --ignored`. Usa il permesso del terminale. Con `lists_the_devices` in fondo chiede solo l'elenco dei dispositivi, senza aprirne.

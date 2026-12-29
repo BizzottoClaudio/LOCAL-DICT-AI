@@ -54,7 +54,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ModelsCommand,
     },
-    /// Install, start and stop the daemon. Only on Windows, for now.
+    /// Install, start and stop the daemon.
     #[command(subcommand)]
     Service(ServiceCommand),
 }
@@ -62,8 +62,7 @@ pub enum Command {
 /// For the commands that start the daemon if it is not running.
 #[derive(Debug, Clone, Copy, Args)]
 pub struct StartArguments {
-    /// Fail if the daemon is not running, instead of starting it. Only on
-    /// Windows is it ever started.
+    /// Fail if the daemon is not running, instead of starting it.
     #[arg(long, global = true)]
     no_start: bool,
 }
@@ -81,7 +80,8 @@ impl From<StartArguments> for Start {
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub enum ServiceCommand {
     /// Start the daemon now and whenever this user logs in. Can be repeated,
-    /// for example after moving the programs.
+    /// for example after moving the programs. On macOS, only for the `ldict`
+    /// inside the application built by `scripts/macos/bundle.sh`.
     Install,
     /// Stop the daemon and do not start it at login any more. Configuration,
     /// models and logs stay.

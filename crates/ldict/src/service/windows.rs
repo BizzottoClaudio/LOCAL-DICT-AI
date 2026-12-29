@@ -1,19 +1,13 @@
 //! On Windows the daemon is a normal process of the user, started at login by
 //! a value in the registry. A real service would not see the microphone.
 
-use std::fmt::Display;
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
-use ldict_ipc::paths::Paths;
+use ldict_ipc::NativeTransport;
 use ldict_ipc::windows::{Process, Stopped};
-use ldict_ipc::{BindError, ConnectError, Connection, NativeTransport, Transport};
-use ldict_proto::ErrorKind;
 use windows_registry::CURRENT_USER;
 
+use super::{internal, start_if_needed};
 use crate::arguments::ServiceCommand;
 use crate::diagnose;
 use crate::link::{self, Failure};
@@ -32,15 +26,6 @@ const LONGEST_COMMAND: usize = 260;
 
 /// `ERROR_FILE_NOT_FOUND`, as the registry reports it.
 const NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
-
-/// How long the daemon can take to listen. Normally it takes a fraction of a
-/// second, but a new program may have to wait for the antivirus.
-const START_LIMIT: Duration = Duration::from_secs(20);
-
-/// Between two attempts to connect to a daemon that is starting; doubled each
-/// time.
-const FIRST_PAUSE: Duration = Duration::from_millis(10);
-const LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
 pub fn run(command: ServiceCommand) -> Result<(), Failure> {
     let paths = link::paths()?;
@@ -109,53 +94,6 @@ fn stop(transport: &NativeTransport) -> Result<(), Failure> {
     }
 }
 
-fn start_if_needed(transport: &NativeTransport, paths: &Paths) -> Result<(), Failure> {
-    match transport.connect(link::TIMEOUT) {
-        Err(ConnectError::NotRunning) => start(transport, paths).map(drop),
-        result => Ok(result.map(drop)?),
-    }
-}
-
-/// Starts the daemon, which was not running, and connects to it, or to another
-/// one started by somebody else in the meantime.
-pub fn start(transport: &NativeTransport, paths: &Paths) -> Result<Connection, Failure> {
-    let program = daemon_program()?;
-    let log = paths.log_file();
-    let deadline = Instant::now() + START_LIMIT;
-    let mut pause = FIRST_PAUSE;
-    let mut daemon = Launched::new(&program, &log)?;
-    loop {
-        // Before trying to connect: what it did before ending counts.
-        let ended = daemon.process.exit_code();
-        let left = deadline.saturating_duration_since(Instant::now());
-        match transport.connect(left) {
-            Err(ConnectError::NotRunning) => {}
-            result => return Ok(result?),
-        }
-        if left.is_zero() {
-            return Err(Failure::unreachable(format!(
-                "the daemon is not listening after {} seconds; its log is {}",
-                START_LIMIT.as_secs(),
-                log.display()
-            )));
-        }
-        if let Some(code) = ended {
-            let reason = daemon.reason();
-            // The other one is about to listen, or was about to end.
-            if reason.as_deref() != Some(&*BindError::AlreadyRunning.to_string()) {
-                let reason = reason.unwrap_or_else(|| format!("exit code {code}"));
-                return Err(Failure::unreachable(format!(
-                    "the daemon ended at once: {reason}\nIts log is {}",
-                    log.display()
-                )));
-            }
-            daemon = Launched::new(&program, &log)?;
-        }
-        thread::sleep(pause.min(left));
-        pause = (pause * 2).min(LONGEST_PAUSE);
-    }
-}
-
 /// The daemon that belongs to this program.
 fn daemon_program() -> Result<PathBuf, Failure> {
     std::env::current_exe()
@@ -164,75 +102,29 @@ fn daemon_program() -> Result<PathBuf, Failure> {
 }
 
 /// A daemon started by this process.
-struct Launched<'a> {
-    process: Process,
-    log: &'a Path,
-    /// How long the log was before.
-    logged: u64,
-}
+pub struct Launched(Process);
 
-impl<'a> Launched<'a> {
-    fn new(program: &Path, log: &'a Path) -> Result<Self, Failure> {
-        let logged = fs::metadata(log).map_or(0, |metadata| metadata.len());
-        let process = Process::launch(program).map_err(|error| {
+/// Starts the daemon, even if there is already one.
+pub fn launch() -> Result<Launched, Failure> {
+    let program = daemon_program()?;
+    match Process::launch(&program) {
+        Ok(process) => Ok(Launched(process)),
+        Err(error) => {
             let program = program.display();
-            Failure::unreachable(format!("cannot start {program}: {error}"))
-        })?;
-        Ok(Self {
-            process,
-            log,
-            logged,
-        })
-    }
-
-    /// Why it ended, if it managed to write it.
-    fn reason(&self) -> Option<String> {
-        let mut added = Vec::new();
-        let read = File::open(self.log).and_then(|mut log| {
-            log.seek(SeekFrom::Start(self.logged))?;
-            log.read_to_end(&mut added)
-        });
-        read.ok()?;
-        reason(&String::from_utf8_lossy(&added), self.process.id())
+            Err(Failure::unreachable(format!(
+                "cannot start {program}: {error}"
+            )))
+        }
     }
 }
 
-/// The last thing that a daemon logged with its id, which is why it ended. The
-/// further lines of a message are indented.
-fn reason(log: &str, id: u32) -> Option<String> {
-    let (_, rest) = log.rsplit_once(&format!("] process {id}: "))?;
-    let mut lines = rest.lines();
-    let mut reason = lines.next()?.to_owned();
-    for line in lines.map_while(|line| line.strip_prefix("    ")) {
-        reason.push('\n');
-        reason.push_str(line);
+impl Launched {
+    pub fn id(&self) -> u32 {
+        self.0.id()
     }
-    Some(reason.trim_end().into())
-}
 
-fn internal(message: impl Display) -> Failure {
-    Failure {
-        error_kind: ErrorKind::Internal,
-        message: message.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reason_is_the_one_of_that_process() {
-        let log = "[2026-12-29T10:00:00Z INFO  ldictd] ldictd 0.1.0 starting, process 12\n\
-                   [2026-12-29T10:00:00Z ERROR ldictd] process 12: config.toml:\n    \
-                   unknown field `a`\n    \n    \
-                     expected `b`\n\
-                   [2026-12-29T10:00:00Z ERROR ldictd] process 123: another\n";
-        assert_eq!(
-            reason(log, 12).as_deref(),
-            Some("config.toml:\nunknown field `a`\n\nexpected `b`")
-        );
-        assert_eq!(reason(log, 123).as_deref(), Some("another"));
-        assert_eq!(reason(log, 1), None);
+    /// How it ended, if it did.
+    pub fn outcome(&self) -> Option<String> {
+        self.0.exit_code().map(|code| format!("exit code {code}"))
     }
 }

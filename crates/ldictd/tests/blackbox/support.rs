@@ -236,6 +236,13 @@ impl Process {
         }
     }
 
+    /// Closes its stdin and waits for its end. Does not panic.
+    #[cfg(target_os = "macos")]
+    pub fn release(mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
+
     /// Waits for an event of `listen --format jsonl`.
     pub fn event(&self, name: &str) -> Value {
         self.stdout.wait(name, |bytes, _| {

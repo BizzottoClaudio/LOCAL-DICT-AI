@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target."cfg(unix)".dependencies]
-rustix = { workspace = true, features = ["event", "fs"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 
 [target."cfg(windows)".dependencies]
 windows-registry = "0.101"

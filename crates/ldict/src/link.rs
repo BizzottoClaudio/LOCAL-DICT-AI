@@ -15,8 +15,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// What to do if the daemon is not running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
-    /// Start it, where the system allows it: on macOS the microphone would be
-    /// granted to the terminal instead of the daemon.
+    /// Start it. On macOS only the installed one: the microphone would be
+    /// granted to the terminal instead of a daemon started by this process.
     IfNeeded,
     /// Fail.
     Never,
@@ -71,14 +71,11 @@ pub fn send(
     let paths = paths()?;
     let transport = NativeTransport::new(&paths.data);
     let connection = match transport.connect(TIMEOUT) {
-        #[cfg(windows)]
         Err(ConnectError::NotRunning) if start == Start::IfNeeded => {
             crate::service::start(&transport, &paths)?
         }
         result => result?,
     };
-    #[cfg(not(windows))]
-    let _ = start;
     let Connection { reader, mut writer } = connection;
     let delivered = writer
         .set_write_timeout(Some(TIMEOUT))
