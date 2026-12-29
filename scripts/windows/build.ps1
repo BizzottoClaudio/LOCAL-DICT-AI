@@ -86,6 +86,16 @@ function Start-Installed {
     return $LASTEXITCODE -eq 0
 }
 
+# Tells how to get a model, if there is none to dictate with. The programs are
+# installed anyway: whatever goes wrong here is left to `ldict doctor`.
+function Show-ModelSuggestion {
+    try {
+        $report = (Invoke-Ldict $Destination 'doctor', '--format', 'json') -join "`n" | ConvertFrom-Json
+        $report.checks | Where-Object { $_.check -eq 'model' -and $_.status -eq 'problem' } |
+            ForEach-Object { Write-Output "$($_.message): $($_.remedy)" }
+    } catch { }
+}
+
 # NAME.old is the copy that was replaced. It stays until a new one answers: if
 # several in a row do not, it is still the one before them.
 function Install {
@@ -111,6 +121,7 @@ function Install {
     }
     Remove-Files '.old'
     Write-Output "installed; client: $Destination\ldict.exe"
+    Show-ModelSuggestion
 }
 
 function Restore {

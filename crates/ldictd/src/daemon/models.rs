@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use ldict_core::session::ClientId;
-use ldict_models::{Backend, Error, Model, Progress, State, Store};
+use ldict_models::{Backend, Error, Model, Progress, SUGGESTED, State, Store};
 use ldict_proto::{ErrorKind, ModelFile, ModelInfo, PullProgress, Reply, StopReason};
 
 use super::{Message, Panicked, contain, spawn};
@@ -66,6 +66,14 @@ impl From<Refusal> for StopReason {
             message: refusal.message,
         }
     }
+}
+
+/// What to do when no model was ever chosen.
+pub fn suggestion() -> String {
+    format!(
+        "run `ldict models pull {SUGGESTED}`, then `ldict models default {SUGGESTED}`; \
+         `ldict models list` shows the others"
+    )
 }
 
 /// The catalog, as `models list` shows it.

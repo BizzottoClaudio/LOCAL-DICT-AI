@@ -35,6 +35,10 @@ pub fn find(id: &str) -> Option<&'static Model> {
     CATALOG.iter().find(|model| model.id == id)
 }
 
+/// The id of the model to suggest to those who have not chosen one: it works on
+/// any machine and detects the language on its own.
+pub const SUGGESTED: &str = "parakeet-tdt-0.6b-v3";
+
 /// Every known model, in one quantization each (Q8_0).
 ///
 /// Sizes and hashes are those that Hugging Face declares at the pinned

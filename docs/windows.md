@@ -31,7 +31,7 @@ In PowerShell, dalla radice del repo:
    & $ldict service install
    ```
 
-3. **Scaricare il modello** (740 MB) e renderlo quello predefinito. Se il download si interrompe, lo stesso comando lo riprende. Gli altri modelli sono in `ldict models list`.
+3. **Scaricare il modello** (740 MB) e renderlo quello predefinito: è Parakeet v3, quello che l'installazione suggerisce. Se il download si interrompe, lo stesso comando lo riprende. Gli altri modelli sono in `ldict models list`.
 
    ```powershell
    & $ldict models pull parakeet-tdt-0.6b-v3

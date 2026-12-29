@@ -134,6 +134,7 @@ ldict update [--check] [--format text|json]
 
 - `stop` chiude la sessione e fa restituire il testo al chiamante di `listen`; `cancel` la scarta.
 - `service`: ogni comando si può ripetere; `start` a daemon attivo e `stop` a daemon fermo danno exit 0. `install` registra il daemon accanto a `ldict` per l'avvio al login e lo avvia se non è già attivo; `uninstall` lo ferma e lascia programmi, configurazione, modelli e log. Un arresto o una registrazione non riusciti danno 70.
+  - Se non c'è un modello con cui dettare, `install` dice su stderr come scaricarlo. A chi non ne ha mai scelto uno suggerisce Parakeet v3, come `doctor` e `listen`; non scarica nulla da sé.
   - Windows: `install` scrive il percorso di `ldictd.exe` nel registro.
   - macOS: `install` scrive il LaunchAgent, e se è cambiato lo ricarica, riavviando il daemon. Fuori da un bundle `.app` esce con 2 e rimanda a `scripts/macos/bundle.sh install`. `start` e `restart` senza installazione danno 3. Con `LDICT_HOME` impostata tutti i comandi escono con 2.
 - `--timeout` è la durata massima; `--no-speech-timeout` chiude se nessuno inizia a parlare; `--silence-timeout` chiude, con il testo, dopo N secondi di silenzio successivi al parlato, e mai prima della pausa che chiude un segmento.

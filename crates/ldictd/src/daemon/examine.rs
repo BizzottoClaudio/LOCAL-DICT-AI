@@ -96,12 +96,7 @@ impl Examiner {
             return undecided(NAME, "downloaded", &ids.join(", "));
         };
         let Some(chosen) = &config.model else {
-            return problem(
-                "there is no default model".into(),
-                "choose one from `ldict models list`, then run `ldict models pull <id>` and \
-                 `ldict models default <id>`"
-                    .into(),
-            );
+            return problem("there is no default model".into(), models::suggestion());
         };
         let Some(model) = models::known(&self.models, chosen) else {
             // The configuration accepts nothing else: it is a path.

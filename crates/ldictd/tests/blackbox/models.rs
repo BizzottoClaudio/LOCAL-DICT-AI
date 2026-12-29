@@ -252,6 +252,48 @@ fn pulled_model_becomes_the_default_without_a_restart() {
 }
 
 #[test]
+fn downloaded_models_are_kept_and_switched_without_a_restart() {
+    let server = Server::start(&[Answer::Whole]);
+    let daemon = Daemon::start(&server.script(json!({
+        "sessions": vec![json!({"steps": dictation(1, &[])}); 4],
+        "decodes": vec![json!({"text": "fine"}); 4],
+    })));
+    let home = &daemon.home;
+    for id in [ID, OTHER_ID] {
+        home.run(&["models", "pull", id]).assert(0, "");
+    }
+
+    let listen = ["listen", "--stop-keyword", "fine"];
+    let mut expected = Vec::new();
+    for id in [ID, OTHER_ID, ID] {
+        home.run(&["models", "default", id]).assert(0, "");
+        home.run(&listen).assert(0, "");
+        expected.push(format!("load {}", file(home, id).display()));
+        for listed_id in [ID, OTHER_ID] {
+            let model = listed(home, listed_id);
+            assert_eq!(model["state"], "downloaded");
+            assert_eq!(model["default"], listed_id == id);
+        }
+    }
+
+    // For one session only: the default model stays the same.
+    let once = ["listen", "--stop-keyword", "fine", "--model", OTHER_ID];
+    home.run(&once).assert(0, "");
+    expected.push(format!("load {}", file(home, OTHER_ID).display()));
+    assert_eq!(listed(home, ID)["default"], true);
+
+    let loads: Vec<String> = daemon
+        .observed()
+        .into_iter()
+        .filter(|line| line.starts_with("load "))
+        .collect();
+    assert_eq!(loads, expected);
+    for id in [ID, OTHER_ID] {
+        assert_downloaded(home, id);
+    }
+}
+
+#[test]
 fn text_reports_are_for_a_person() {
     let server = Server::start(&[Answer::Whole]);
     let daemon = server.daemon();

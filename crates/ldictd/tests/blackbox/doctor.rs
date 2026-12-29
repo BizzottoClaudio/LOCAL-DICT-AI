@@ -266,7 +266,12 @@ fn doctor_tells_what_is_wrong_with_the_default_model() {
     examine(&daemon.home)
         .assert_problems(6, &["model"])
         .assert("model", "problem", "no default model")
-        .assert_remedy("model", "ldict models default");
+        .assert_remedy("model", "`ldict models pull parakeet-tdt-0.6b-v3`")
+        .assert_remedy("model", "`ldict models default parakeet-tdt-0.6b-v3`");
+    let listen = daemon.home.run(&["listen"]);
+    listen.assert(6, "");
+    let suggestion = "`ldict models pull parakeet-tdt-0.6b-v3`";
+    assert!(listen.stderr.contains(suggestion), "{listen:?}");
 }
 
 #[test]

@@ -673,8 +673,9 @@ impl Control {
             Refusal::new(
                 ErrorKind::ModelUnavailable,
                 format!(
-                    "no model chosen: use --model or `ldict models default`, or set `model` in {}",
-                    self.settings.config_file.display()
+                    "no model chosen: use --model, or set `model` in {}, or {}",
+                    self.settings.config_file.display(),
+                    models::suggestion()
                 ),
             )
         })?;

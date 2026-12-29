@@ -12,8 +12,8 @@ use ldict_ipc::{BindError, ConnectError, Connection, NativeTransport, Transport}
 use ldict_proto::{ErrorKind, ExitCode};
 
 use crate::arguments::ServiceCommand;
-use crate::fail;
 use crate::link::{self, Failure};
+use crate::{doctor, fail};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -40,7 +40,12 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
 pub fn run(command: ServiceCommand) -> ExitCode {
     match execute(command) {
-        Ok(()) => ExitCode::Success,
+        Ok(()) => {
+            if matches!(command, ServiceCommand::Install) {
+                doctor::suggest_model();
+            }
+            ExitCode::Success
+        }
         Err(failure) => fail(&failure),
     }
 }

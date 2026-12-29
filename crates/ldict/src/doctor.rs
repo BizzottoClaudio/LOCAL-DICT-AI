@@ -22,7 +22,7 @@ use ldict_proto::{
 
 use crate::arguments::ReportFormat;
 use crate::link::{self, Failure, Replies};
-use crate::{fail, print_report, service};
+use crate::{diagnose, fail, print_report, service};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -58,12 +58,24 @@ pub fn run(format: ReportFormat) -> ExitCode {
     }
 }
 
+/// After an installation, tells how to get a model if there is none to dictate
+/// with. Whatever else goes wrong is left to `ldict doctor`.
+pub fn suggest_model() {
+    let Ok(paths) = link::paths() else { return };
+    let answer = ask_daemon(&paths, Some(CheckName::Model));
+    let check = answer.and_then(|answer| answer.check(CheckName::Model));
+    if let Some(check) = check.filter(|check| check.status == CheckStatus::Problem) {
+        let remedy = check.remedy.unwrap_or_default();
+        diagnose(format_args!("{}: {remedy}", check.message));
+    }
+}
+
 fn is_attended() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
 }
 
 fn examine(paths: &Paths) -> Diagnosis {
-    let daemon = ask_daemon(paths);
+    let daemon = ask_daemon(paths, None);
     let program = match &daemon {
         Some(Answer { failure: None, .. }) => Answer::default(),
         _ => ask_program(),
@@ -138,9 +150,9 @@ impl Answer {
         }
     }
 
-    /// Reads the replies up to the last one, or for as long as they come in
-    /// time.
-    fn read(mut replies: Replies, first_limit: Duration) -> Self {
+    /// Reads the replies up to the last one, or to the check `until`, or for as
+    /// long as they come in time.
+    fn read(mut replies: Replies, first_limit: Duration, until: Option<CheckName>) -> Self {
         let (sender, receiver) = mpsc::channel();
         // Nobody waits for this thread if it stays blocked.
         thread::spawn(move || {
@@ -157,7 +169,13 @@ impl Answer {
         answer.failure = loop {
             match receiver.recv_timeout(limit) {
                 Ok(Ok(Reply::Program(program))) => answer.program = Some(program),
-                Ok(Ok(Reply::Check(check))) => answer.checks.push(check),
+                Ok(Ok(Reply::Check(check))) => {
+                    let is_enough = until == Some(check.check);
+                    answer.checks.push(check);
+                    if is_enough {
+                        break None;
+                    }
+                }
                 Ok(Ok(Reply::Done)) => break None,
                 Ok(Ok(Reply::Error {
                     error_kind,
@@ -181,15 +199,16 @@ impl Answer {
     }
 }
 
-/// `None` if there is no daemon running.
-fn ask_daemon(paths: &Paths) -> Option<Answer> {
+/// `None` if there is no daemon running. Does not wait for what comes after the
+/// check `until`.
+fn ask_daemon(paths: &Paths, until: Option<CheckName>) -> Option<Answer> {
     match NativeTransport::new(&paths.data).connect(link::TIMEOUT) {
         Err(ConnectError::NotRunning) => None,
         Err(error) => Some(Answer::failed(error)),
         Ok(connection) => {
             // The writer keeps the connection open.
             let (replies, _writer) = link::request(connection, &Request::Examine);
-            Some(Answer::read(replies, link::TIMEOUT))
+            Some(Answer::read(replies, link::TIMEOUT, until))
         }
     }
 }
@@ -217,7 +236,7 @@ fn ask_program() -> Answer {
         Err(error) => return failed(format!("{}: {error}", program.display())),
     };
     let output = child.stdout.take().expect("stdout is a pipe");
-    let answer = Answer::read(Replies::new(Box::new(output)), START_LIMIT);
+    let answer = Answer::read(Replies::new(Box::new(output)), START_LIMIT, None);
     // It has nothing more to say. Not waited for: it may be blocked in a driver.
     let _ = child.kill();
     answer

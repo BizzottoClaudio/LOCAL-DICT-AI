@@ -18,7 +18,7 @@ use ureq::tls::{Certificate, RootCerts};
 
 use self::server::{Reply, Request, Server};
 use crate::store::{hex, verify};
-use crate::{Backend, CATALOG, Error, Model, Progress, State, Store, find};
+use crate::{Backend, CATALOG, Error, Model, Progress, SUGGESTED, State, Store, find};
 
 const FILE: &[u8] = b"The quick brown fox jumps over the lazy dog, then dictates it.";
 
@@ -121,6 +121,7 @@ fn catalog_is_well_formed() {
         assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()));
     }
     assert_eq!(find("unknown"), None);
+    assert_eq!(find(SUGGESTED).unwrap().min_backend, Backend::Cpu);
 }
 
 #[test]

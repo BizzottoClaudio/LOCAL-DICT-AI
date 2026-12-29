@@ -464,6 +464,28 @@ fn restart_works_against_older_protocol() {
 
 #[test]
 #[ignore = "writes to the registry and starts detached programs: run it on purpose"]
+fn install_suggests_a_model_until_there_is_one() {
+    let installation = Installation::new();
+    let data = installation.home.path();
+    // The usual configuration names a file, which here has to exist.
+    fs::write(data.join("config.toml"), "").unwrap();
+    let install = installation.run(&["service", "install"]);
+    install.assert(0, "");
+    let suggestion = "`ldict models pull parakeet-tdt-0.6b-v3`";
+    assert!(install.stderr.contains(suggestion), "{install:?}");
+    installation.run(&["service", "stop"]).assert(0, "");
+
+    let model = data.join("own.gguf");
+    fs::write(&model, "").unwrap();
+    let config = format!("model = '{}'", model.display());
+    fs::write(data.join("config.toml"), config).unwrap();
+    let install = installation.run(&["service", "install"]);
+    install.assert(0, "");
+    assert_eq!(install.stderr, "");
+}
+
+#[test]
+#[ignore = "writes to the registry and starts detached programs: run it on purpose"]
 fn install_can_be_repeated_and_uninstall_leaves_the_data() {
     let installation = Installation::new();
     let command = |directory: &Path| Some(format!("\"{}\\ldictd.exe\"", directory.display()));

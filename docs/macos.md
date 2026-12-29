@@ -22,7 +22,7 @@ Dalla radice del repo, in Terminale:
 
    Atteso, alla riga `permission`: `authorized`. Manca ancora il modello, al punto 3. Se la richiesta nomina un'altra app, rifiutarla e fermarsi.
 
-3. **Scaricare il modello** (740 MB) e renderlo quello predefinito. Se il download si interrompe, lo stesso comando lo riprende. Non serve riavviare.
+3. **Scaricare il modello** (740 MB) e renderlo quello predefinito: è Parakeet v3, quello che l'installazione suggerisce. Se il download si interrompe, lo stesso comando lo riprende. Non serve riavviare.
 
    ```sh
    ~/Applications/LDict.app/Contents/MacOS/ldict models pull parakeet-tdt-0.6b-v3
