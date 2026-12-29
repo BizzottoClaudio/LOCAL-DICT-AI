@@ -13,6 +13,8 @@ workspace = true
 # `--script`, for the black-box tests in `tests/`. Never in a build that is
 # used for real.
 scripted = ["dep:serde_json"]
+# The real microphone.
+microphone = ["ldict-engine/microphone"]
 
 [dependencies]
 ctrlc.workspace = true
