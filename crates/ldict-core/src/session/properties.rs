@@ -5,7 +5,7 @@
 //! can happen next and what must never happen. The sequences mix plausible
 //! steps with repeated inputs and with inputs naming arbitrary numbers.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -13,6 +13,9 @@ use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
 use super::run::Phase;
 use super::*;
+
+/// Random sequences played by each test.
+const SEQUENCES: u32 = 4000;
 
 /// Something the world does, if it makes sense at that point.
 #[derive(Debug, Clone)]
@@ -39,6 +42,8 @@ enum Step {
     /// Answers the oldest `Decode`.
     Decoded(&'static str, Option<&'static str>),
     DecodeFailed,
+    /// Fails a `Decode` that was in progress when its run ended.
+    LateDecodeFailed,
     /// Answers the last `LoadModel`.
     ModelLoaded,
     ModelLoadFailed,
@@ -67,7 +72,7 @@ fn close_reason() -> impl Strategy<Value = CloseReason> {
 }
 
 fn text() -> impl Strategy<Value = &'static str> {
-    prop::sample::select(vec!["", "", "ciao", "due parole", "Così è."])
+    prop::sample::select(vec!["", "", "", "ciao", "due parole", "Così è."])
 }
 
 fn stray() -> impl Strategy<Value = Input> {
@@ -111,7 +116,8 @@ fn stray() -> impl Strategy<Value = Input> {
             text: text.into(),
             keyword: None,
         }),
-        (run(), segment()).prop_map(|(run, segment)| Input::DecodeFailed {
+        (load(), run(), segment()).prop_map(|(load, run, segment)| Input::DecodeFailed {
+            load,
             run,
             segment,
             message: "stray".into()
@@ -129,8 +135,8 @@ fn step() -> impl Strategy<Value = Step> {
     let listen = (
         0..2_u8,
         0..3_u8,
-        prop::option::of(3..15_u64),
-        prop::option::of(1..8_u64),
+        prop::option::of(2..9_u64),
+        prop::option::of(1..7_u64),
     )
         .prop_map(
             |(model, session_id, max_secs, no_speech_secs)| Step::Listen {
@@ -149,13 +155,14 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::ClientGone),
         8 => Just(Step::AudioStarted),
         1 => Just(Step::AudioOpenFailed),
-        12 => (0..3000_u64).prop_map(Step::AudioAdvanced),
+        16 => (0..5000_u64).prop_map(Step::AudioAdvanced),
         12 => Just(Step::SegmentOpened),
         12 => close_reason().prop_map(Step::SegmentClosed),
         6 => Just(Step::AudioClosed),
         2 => Just(Step::AudioFailed),
         12 => (text(), keyword).prop_map(|(text, keyword)| Step::Decoded(text, keyword)),
         1 => Just(Step::DecodeFailed),
+        5 => Just(Step::LateDecodeFailed),
         8 => Just(Step::ModelLoaded),
         1 => Just(Step::ModelLoadFailed),
         3 => Just(Step::IdleElapsed),
@@ -167,7 +174,7 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
-fn scenario() -> impl Strategy<Value = (Vec<Step>, Finale)> {
+fn scenario() -> impl Strategy<Value = (Vec<Step>, Finale, &'static str)> {
     let finale = prop::sample::select(vec![
         Finale::Stop,
         Finale::AudioFault,
@@ -175,7 +182,7 @@ fn scenario() -> impl Strategy<Value = (Vec<Step>, Finale)> {
         Finale::ClientGone,
         Finale::Shutdown,
     ]);
-    (prop::collection::vec(step(), 0..80), finale)
+    (prop::collection::vec(step(), 0..80), finale, text())
 }
 
 fn device() -> DeviceInfo {
@@ -195,7 +202,12 @@ struct OpenRun {
     id: RunId,
     client: ClientId,
     session_id: SessionId,
+    max_duration: Duration,
+    no_speech_timeout: Option<Duration>,
+    /// Nobody asked to stop the capture, nor did it stop by itself.
     capture_open: bool,
+    /// The capture reported its end.
+    audio_over: bool,
     captured_samples: u64,
     speaking: bool,
     last_closed: Option<u64>,
@@ -203,6 +215,44 @@ struct OpenRun {
     to_request: VecDeque<SegmentId>,
     /// `Decode` received, not answered.
     decoding: VecDeque<SegmentId>,
+}
+
+impl OpenRun {
+    /// Whether some speech has no text yet.
+    fn is_busy(&self) -> bool {
+        self.speaking || !self.to_request.is_empty() || !self.decoding.is_empty()
+    }
+
+    fn reached(&self, duration: Duration) -> bool {
+        u128::from(self.captured_samples) * 1000 >= duration.as_millis() * 16_000
+    }
+
+    /// Checks that the reason of the end is true.
+    fn check_end(&self, end: &End) {
+        let no_speech = self
+            .no_speech_timeout
+            .is_some_and(|after| after <= self.max_duration && self.reached(after));
+        match &end.reason {
+            StopReason::NoSpeech => {
+                assert!(no_speech && !self.is_busy() && end.text.is_empty());
+            }
+            StopReason::Timeout => {
+                assert!(self.reached(self.max_duration));
+                assert!(!no_speech || !end.text.is_empty(), "no speech came first");
+                self.check_nothing_left();
+            }
+            StopReason::Stop
+            | StopReason::Error {
+                error_kind: ErrorKind::AudioFault,
+                ..
+            } => self.check_nothing_left(),
+            _ => {}
+        }
+    }
+
+    fn check_nothing_left(&self) {
+        assert!(self.audio_over && !self.is_busy(), "text lost: {self:?}");
+    }
 }
 
 /// What the client of a `listen` has received.
@@ -219,7 +269,7 @@ struct Received {
 enum Memory {
     Empty,
     Loading(LoadId),
-    Loaded,
+    Loaded(LoadId),
 }
 
 struct World {
@@ -231,7 +281,11 @@ struct World {
     last_run: Option<RunId>,
     memory: Memory,
     last_load: Option<LoadId>,
-    /// The timer that is running.
+    /// Models that failed while in memory.
+    broken: HashSet<LoadId>,
+    /// The last decode in progress when its run ended.
+    abandoned: Option<(LoadId, RunId, SegmentId)>,
+    /// The timer that, on expiring, must unload the model.
     timer: Option<IdleId>,
     last_timer: Option<IdleId>,
     shutting_down: bool,
@@ -249,6 +303,8 @@ impl World {
             last_run: None,
             memory: Memory::Empty,
             last_load: None,
+            broken: HashSet::new(),
+            abandoned: None,
             timer: None,
             last_timer: None,
             shutting_down: false,
@@ -256,12 +312,12 @@ impl World {
         }
     }
 
-    fn play(steps: Vec<Step>, finale: Finale) -> Self {
+    fn play((steps, finale, last_text): (Vec<Step>, Finale, &'static str)) -> Self {
         let mut world = Self::new();
         for step in steps {
             world.step(step);
         }
-        world.finish(finale);
+        world.finish(finale, last_text);
         world
     }
 
@@ -321,6 +377,18 @@ impl World {
                 return self
                     .last_timer
                     .map(|idle| Input::IdleElapsed { idle })
+                    .into_iter()
+                    .collect();
+            }
+            Step::LateDecodeFailed => {
+                return self
+                    .abandoned
+                    .map(|(load, run, segment)| Input::DecodeFailed {
+                        load,
+                        run,
+                        segment,
+                        message: "late failure".into(),
+                    })
                     .into_iter()
                     .collect();
             }
@@ -396,16 +464,15 @@ impl World {
                 })
                 .into_iter()
                 .collect(),
-            Step::DecodeFailed => open
-                .decoding
-                .front()
-                .map(|&segment| Input::DecodeFailed {
+            Step::DecodeFailed => match (self.memory, open.decoding.front()) {
+                (Memory::Loaded(load), Some(&segment)) => vec![Input::DecodeFailed {
+                    load,
                     run,
                     segment,
                     message: "decode failed".into(),
-                })
-                .into_iter()
-                .collect(),
+                }],
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }
@@ -427,10 +494,10 @@ impl World {
             Input::SegmentClosed { run, segment, .. } => {
                 open(run).is_none_or(|open| open.last_closed.is_some_and(|last| segment.0 <= last))
             }
-            Input::SegmentDecoded { run, segment, .. }
-            | Input::DecodeFailed { run, segment, .. } => {
+            Input::SegmentDecoded { run, segment, .. } => {
                 open(run).is_none_or(|open| !open.decoding.contains(segment))
             }
+            Input::DecodeFailed { load, .. } => self.memory != Memory::Loaded(*load),
             Input::ModelLoaded { load } | Input::ModelLoadFailed { load, .. } => {
                 self.memory != Memory::Loading(*load)
             }
@@ -471,6 +538,13 @@ impl World {
             }
             _ => None,
         };
+        let emitted = match (&input, &self.run) {
+            (Input::SegmentDecoded { text, .. }, Some(open)) if !text.is_empty() => {
+                Some((open.client, text.clone()))
+            }
+            _ => None,
+        };
+        let breaks = matches!(input, Input::DecodeFailed { .. });
         self.observe_input(&input);
 
         let had_run = self.run.is_some();
@@ -490,8 +564,11 @@ impl World {
             assert_eq!(self.run.is_some(), had_run || accepted);
             assert_eq!(self.received[&listen.client].ended, !accepted);
         }
-        if cancels || self.shutting_down {
+        if cancels || self.shutting_down || breaks {
             assert!(self.run.is_none());
+        }
+        if let Some((client, text)) = emitted {
+            assert_eq!(self.received[&client].segments.last(), Some(&text));
         }
         self.check_state();
         self.count_state();
@@ -500,7 +577,10 @@ impl World {
     /// Updates what the daemon knows by itself, before any effect.
     fn observe_input(&mut self, input: &Input) {
         match input {
-            Input::ModelLoaded { .. } => self.memory = Memory::Loaded,
+            Input::ModelLoaded { load } => self.memory = Memory::Loaded(*load),
+            Input::DecodeFailed { load, .. } => {
+                self.broken.insert(*load);
+            }
             Input::ModelLoadFailed { .. } => self.memory = Memory::Empty,
             Input::IdleElapsed { .. } => self.timer = None,
             Input::Shutdown => self.shutting_down = true,
@@ -517,15 +597,16 @@ impl World {
             | Input::AudioClosed { .. }
             | Input::AudioFailed { .. } => {
                 open.capture_open = false;
+                open.audio_over = true;
                 open.speaking = false;
             }
-            Input::SegmentOpened { .. } => open.speaking = true,
+            Input::SegmentOpened { .. } => open.speaking = !open.audio_over,
             Input::SegmentClosed { segment, .. } => {
                 open.speaking = false;
                 open.last_closed = Some(segment.0);
                 open.to_request.push_back(*segment);
             }
-            Input::SegmentDecoded { segment, .. } | Input::DecodeFailed { segment, .. } => {
+            Input::SegmentDecoded { segment, .. } => {
                 open.decoding.retain(|decoding| decoding != segment);
             }
             _ => {}
@@ -546,7 +627,7 @@ impl World {
                         assert!(!mem::replace(&mut received.ready, true));
                     }
                     ListenEvent::ModelReady => {
-                        assert!(current && self.memory == Memory::Loaded);
+                        assert!(current && matches!(self.memory, Memory::Loaded(_)));
                         assert!(!mem::replace(&mut received.model_ready, true));
                     }
                     ListenEvent::Segment { text, .. } => {
@@ -568,10 +649,8 @@ impl World {
                         } else {
                             assert_eq!(end.text, received.segments.join(" "));
                         }
-                        if end.reason == StopReason::NoSpeech {
-                            let open = self.run.as_ref().expect("no speech without a run");
-                            assert!(!open.speaking && open.decoding.is_empty());
-                            assert!(open.to_request.is_empty() && end.text.is_empty());
+                        if let Some(open) = self.run.as_ref().filter(|_| current) {
+                            open.check_end(&end);
                         }
                         let kind = match &end.reason {
                             StopReason::Error { error_kind, .. } => format!("{error_kind:?}"),
@@ -579,6 +658,15 @@ impl World {
                             reason => format!("{reason:?}"),
                         };
                         self.visit(format!("end: {kind}"));
+                        let timed_out = |open: &OpenRun| open.reached(open.max_duration);
+                        if end.reason == StopReason::NoSpeech
+                            && self
+                                .run
+                                .as_ref()
+                                .is_some_and(|open| open.audio_over && timed_out(open))
+                        {
+                            self.visit("race: no speech known only after the maximum duration");
+                        }
                     }
                 }
             }
@@ -593,7 +681,12 @@ impl World {
                     id: run,
                     client: listen.client,
                     session_id: listen.session_id.clone(),
+                    max_duration: listen
+                        .max_duration
+                        .unwrap_or(SessionConfig::default().default_max_duration),
+                    no_speech_timeout: listen.no_speech_timeout,
                     capture_open: true,
+                    audio_over: false,
                     captured_samples: 0,
                     speaking: false,
                     last_closed: None,
@@ -606,12 +699,21 @@ impl World {
                 assert!(mem::replace(&mut open.capture_open, false), "stopped twice");
             }
             Effect::Release { run } => {
-                let client = self.open_run(run).client;
+                let open = self.open_run(run);
+                let (client, segment) = (open.client, open.decoding.front().copied());
                 assert!(self.received[&client].ended, "released before the end");
+                if let (Memory::Loaded(load), Some(segment)) = (self.memory, segment)
+                    && !self.broken.contains(&load)
+                {
+                    self.abandoned = Some((load, run, segment));
+                }
                 self.run = None;
             }
             Effect::Decode { run, segment, .. } => {
-                assert_eq!(self.memory, Memory::Loaded);
+                let Memory::Loaded(load) = self.memory else {
+                    panic!("decode without a model");
+                };
+                assert!(!self.broken.contains(&load), "decode with a broken model");
                 let open = self.open_run(run);
                 assert_eq!(open.to_request.pop_front(), Some(segment));
                 open.decoding.push_back(segment);
@@ -624,18 +726,19 @@ impl World {
                 match self.memory {
                     Memory::Empty => {}
                     Memory::Loading(_) => self.visit("model changed while loading"),
-                    Memory::Loaded => self.visit("model changed while loaded"),
+                    Memory::Loaded(_) => self.visit("model changed while loaded"),
                 }
                 self.memory = Memory::Loading(load);
             }
             Effect::UnloadModel => {
                 assert!(self.run.is_none(), "unloaded during a session");
-                assert_eq!(self.memory, Memory::Loaded);
+                assert!(matches!(self.memory, Memory::Loaded(_)));
                 self.memory = Memory::Empty;
+                self.timer = None;
             }
             Effect::ArmIdleTimer { idle, .. } => {
                 assert!(self.run.is_none(), "idle during a session");
-                assert_eq!(self.memory, Memory::Loaded);
+                assert!(matches!(self.memory, Memory::Loaded(_)));
                 assert!(self.last_timer.is_none_or(|last| last.0 < idle.0), "reused");
                 self.last_timer = Some(idle);
                 self.timer = Some(idle);
@@ -661,21 +764,38 @@ impl World {
             match self.memory {
                 Memory::Empty => ModelState::Unloaded,
                 Memory::Loading(_) => ModelState::Loading,
-                Memory::Loaded => ModelState::Loaded,
+                Memory::Loaded(_) => ModelState::Loaded,
             }
         );
+        if let Memory::Loaded(load) = self.memory {
+            assert!(!self.broken.contains(&load), "broken model kept");
+        }
         match &self.run {
             Some(open) => {
                 assert_ne!(self.memory, Memory::Empty, "nothing will ever decode");
-                if self.memory == Memory::Loaded {
+                if let Memory::Loaded(_) = self.memory {
                     assert!(open.to_request.is_empty(), "segment forgotten");
                 }
                 assert!(
                     open.capture_open || self.is_draining(),
                     "waiting for audio that will not come"
                 );
+                if !self.is_draining() {
+                    assert!(!open.reached(open.max_duration), "timeout missed");
+                    assert!(
+                        open.is_busy()
+                            || !self.received[&open.client].segments.is_empty()
+                            || !open
+                                .no_speech_timeout
+                                .is_some_and(|after| open.reached(after)),
+                        "no speech missed"
+                    );
+                }
             }
-            None => assert_eq!(self.timer.is_some(), self.memory == Memory::Loaded),
+            None => assert_eq!(
+                self.timer.is_some(),
+                matches!(self.memory, Memory::Loaded(_))
+            ),
         }
     }
 
@@ -687,8 +807,8 @@ impl World {
     }
 
     /// Ends the session, if any, and checks that the machine is as good as
-    /// new.
-    fn finish(&mut self, finale: Finale) {
+    /// new. The segments left to decode all get `last_text`.
+    fn finish(&mut self, finale: Finale, last_text: &'static str) {
         match finale {
             Finale::Stop => self.step(Step::Stop(None)),
             Finale::AudioFault => self.step(Step::AudioFailed),
@@ -704,7 +824,7 @@ impl World {
                 .as_ref()
                 .is_some_and(|open| !open.decoding.is_empty())
             {
-                self.step(Step::Decoded("ciao", None));
+                self.step(Step::Decoded(last_text, None));
             }
         }
 
@@ -750,7 +870,7 @@ impl World {
                 };
                 let model = match run.model {
                     RunModel::Loading(_) => "loading",
-                    RunModel::Loaded => "loaded",
+                    RunModel::Loaded(_) => "loaded",
                 };
                 let segments = if run.undecoded.is_empty() {
                     "none"
@@ -784,6 +904,14 @@ impl World {
             } if !late && draining => "race: keyword while draining",
             Input::DecodeFailed { .. } if !late && draining => "race: decode fails while draining",
             Input::ModelLoadFailed { .. } if !late && draining => "race: load fails while draining",
+            Input::DecodeFailed { .. } if !late && resting => {
+                "race: decode fails after its session"
+            }
+            Input::DecodeFailed { run, .. }
+                if !late && self.run.as_ref().is_some_and(|open| open.id != *run) =>
+            {
+                "race: decode fails during the next session"
+            }
             Input::ModelLoaded { .. } if !late && resting => "race: load ends after its session",
             Input::ModelLoadFailed { .. } if !late && resting => {
                 "race: load fails after its session"
@@ -814,13 +942,13 @@ impl World {
 proptest! {
     // `PROPTEST_CASES` can only raise the number of cases.
     #![proptest_config(ProptestConfig {
-        cases: ProptestConfig::default().cases.max(2000),
+        cases: ProptestConfig::default().cases.max(SEQUENCES),
         ..ProptestConfig::default()
     })]
 
     #[test]
-    fn invariants_hold_for_any_sequence_of_inputs((steps, finale) in scenario()) {
-        World::play(steps, finale);
+    fn invariants_hold_for_any_sequence_of_inputs(scenario in scenario()) {
+        World::play(scenario);
     }
 }
 
@@ -829,7 +957,6 @@ proptest! {
 /// by chance. `--nocapture` prints the counts.
 #[test]
 fn generator_reaches_every_state() {
-    const SEQUENCES: u32 = 2000;
     const AT_LEAST: u32 = 20;
 
     let mut runner = TestRunner::new_with_rng(
@@ -838,8 +965,8 @@ fn generator_reaches_every_state() {
     );
     let mut visits = BTreeMap::<String, u32>::new();
     for _ in 0..SEQUENCES {
-        let (steps, finale) = scenario().new_tree(&mut runner).unwrap().current();
-        for (what, count) in World::play(steps, finale).visits {
+        let scenario = scenario().new_tree(&mut runner).unwrap().current();
+        for (what, count) in World::play(scenario).visits {
             *visits.entry(what).or_default() += count;
         }
     }
@@ -876,6 +1003,9 @@ fn generator_reaches_every_state() {
         "race: keyword while draining",
         "race: decode fails while draining",
         "race: load fails while draining",
+        "race: decode fails after its session",
+        "race: decode fails during the next session",
+        "race: no speech known only after the maximum duration",
         "race: load ends after its session",
         "race: load fails after its session",
         "race: timer expires during a session",

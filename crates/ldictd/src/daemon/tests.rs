@@ -426,6 +426,7 @@ fn model_broken_by_a_cancellation_is_not_used_again() {
     eventually(|| log.calls().iter().any(is_decode));
     daemon.cancel();
     assert_eq!(hanging.end().1, ExitCode::Cancelled);
+    eventually(|| daemon.status().model == ModelState::Unloaded);
 
     assert_eq!(daemon.listen().end().1, ExitCode::Success);
     let calls: Vec<EngineCall> = log.calls().into_iter().filter(|c| !is_decode(c)).collect();

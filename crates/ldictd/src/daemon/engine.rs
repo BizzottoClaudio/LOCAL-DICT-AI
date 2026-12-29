@@ -30,16 +30,16 @@ pub struct EngineWorker {
     engine: Box<dyn Engine>,
     options: DecodeOptions,
     inbox: Sender<Message>,
+    /// `None` also after a failure, until the next load.
     loaded: Option<Loaded>,
 }
 
-/// The model requested by the last load, which succeeded.
+/// The model in memory.
 struct Loaded {
+    /// The request that loaded it.
+    load: LoadId,
     path: PathBuf,
-    /// Dropped after a failure. If the failure was reported, an `Unload`
-    /// follows. If it was not, because the run had been released, whoever
-    /// needs the model next loads it again.
-    model: Option<Box<dyn Model>>,
+    model: Box<dyn Model>,
 }
 
 impl EngineWorker {
@@ -61,21 +61,7 @@ impl EngineWorker {
                     segment,
                     close_reason,
                     data,
-                } => self
-                    .decode(segment, close_reason, &data)
-                    .map(|outcome| match outcome {
-                        Ok(Matched { text, keyword }) => Input::SegmentDecoded {
-                            run,
-                            segment,
-                            text,
-                            keyword,
-                        },
-                        Err(message) => Input::DecodeFailed {
-                            run,
-                            segment,
-                            message,
-                        },
-                    }),
+                } => self.decode(run, segment, close_reason, &data),
                 EngineCommand::Unload => {
                     self.unload();
                     None
@@ -91,7 +77,8 @@ impl EngineWorker {
     fn unload(&mut self) {
         if let Some(loaded) = self.loaded.take() {
             log::info!("unloading {}", loaded.path.display());
-            drop_model(loaded.model);
+            // Logged by the panic hook; there is nothing left to save.
+            let _ = contain(|| drop(loaded.model));
         }
     }
 
@@ -102,10 +89,7 @@ impl EngineWorker {
         match load_model(&mut *self.engine, &path) {
             Ok(model) => {
                 log::info!("loaded {}", path.display());
-                self.loaded = Some(Loaded {
-                    path,
-                    model: Some(model),
-                });
+                self.loaded = Some(Loaded { load, path, model });
                 Input::ModelLoaded { load }
             }
             Err(message) => {
@@ -115,44 +99,44 @@ impl EngineWorker {
         }
     }
 
-    /// Returns `None` if the run was released: nobody wants the outcome.
+    /// Returns `None` if there is nothing to say: the run was released, or the
+    /// model failed on a previous segment and this one has no future.
     fn decode(
         &mut self,
+        run: RunId,
         segment: SegmentId,
         close_reason: CloseReason,
         data: &RunData,
-    ) -> Option<Result<Matched, String>> {
+    ) -> Option<Input> {
         let samples = data.take(segment)?;
-        let outcome = self.transcribe(&samples, data);
-        if data.is_released() {
-            return None;
-        }
-        Some(outcome.map(|text| data.matcher().apply(&text, close_reason)))
-    }
-
-    fn transcribe(&mut self, samples: &[f32], data: &RunData) -> Result<String, String> {
-        let Some(loaded) = &mut self.loaded else {
-            return Err("no model in memory".into());
-        };
-        let mut model = match loaded.model.take() {
-            Some(model) => model,
-            None => load_model(&mut *self.engine, &loaded.path)?,
-        };
-        let message = match contain(|| model.transcribe(samples, &self.options, data.cancel())) {
+        let Loaded { load, model, .. } = self.loaded.as_mut()?;
+        let load = *load;
+        let message = match contain(|| model.transcribe(&samples, &self.options, data.cancel())) {
             Ok(Ok(text)) => {
-                loaded.model = Some(model);
-                return Ok(text);
+                let Matched { text, keyword } = data.matcher().apply(&text, close_reason);
+                return Some(Input::SegmentDecoded {
+                    run,
+                    segment,
+                    text,
+                    keyword,
+                });
             }
-            Ok(Err(TranscribeError::Cancelled)) => {
-                loaded.model = Some(model);
-                return Err(TranscribeError::Cancelled.to_string());
-            }
-            Ok(Err(error @ TranscribeError::Failed(_))) => error.to_string(),
+            Ok(Err(TranscribeError::Cancelled)) if data.is_released() => return None,
+            // Also a cancellation that nobody asked for: without an answer the
+            // session would wait forever.
+            Ok(Err(error)) => error.to_string(),
             Err(Panicked) => "the engine failed unexpectedly".into(),
         };
+        // Reported even if the run was released, because the model is broken
+        // for everybody.
         log::error!("{message}");
-        drop_model(Some(model));
-        Err(message)
+        self.unload();
+        Some(Input::DecodeFailed {
+            load,
+            run,
+            segment,
+            message,
+        })
     }
 }
 
@@ -164,9 +148,4 @@ fn load_model(engine: &mut dyn Engine, path: &Path) -> Result<Box<dyn Model>, St
             path.display()
         )),
     }
-}
-
-fn drop_model(model: Option<Box<dyn Model>>) {
-    // Logged by the panic hook; there is nothing left to save.
-    let _ = contain(|| drop(model));
 }
