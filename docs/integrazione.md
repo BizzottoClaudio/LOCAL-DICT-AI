@@ -123,7 +123,7 @@ console.log(code, end?.stop_reason, end?.text);
 
 Con `--format text` stdout contiene qualcosa solo con 0, 7, 8 e 70.
 
-Su Windows il primo `listen` avvia il daemon se non è in esecuzione, e aspetta che risponda, al massimo 20 secondi; `--no-start` lo impedisce. Su macOS lo avvia il sistema, al login.
+`listen` avvia il daemon se non è in esecuzione, e aspetta che risponda, al massimo 20 secondi; `--no-start` lo impedisce. Su macOS deve essere installato, altrimenti exit 3 con il comando da eseguire.
 
 ## Finire una dettatura
 
