@@ -266,17 +266,28 @@ impl Store {
     /// Held until dropped; the system releases it if the process dies. The
     /// file stays: deleting it would let two owners lock two different files
     /// with the same name.
-    pub(crate) fn lock(&self, model: &Model) -> Result<File, Error> {
+    pub(crate) fn lock(&self, model: &Model) -> Result<Lock, Error> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.directory.join(format!("{}.lock", model.file)))?;
         match file.try_lock() {
-            Ok(()) => Ok(file),
+            Ok(()) => Ok(Lock(file)),
             Err(TryLockError::WouldBlock) => Err(Error::Busy),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
+    }
+}
+
+pub(crate) struct Lock(pub File);
+
+impl Drop for Lock {
+    /// Closing the file is not enough on Unix: a child process that another
+    /// thread is starting shares it for a moment, and with it the lock.
+    fn drop(&mut self) {
+        // If it fails, closing the file is what is left.
+        let _ = self.0.unlock();
     }
 }
 

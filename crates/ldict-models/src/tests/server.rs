@@ -67,8 +67,7 @@ impl Reply {
     }
 }
 
-/// Stops when dropped: the tests start hundreds, and macOS allows a process
-/// only 256 open files by default.
+/// Stops when dropped: the tests start hundreds of them.
 pub struct Server {
     pub url: String,
     address: SocketAddr,

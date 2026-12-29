@@ -497,6 +497,18 @@ fn lock_of_a_killed_process_is_released() {
     fixture.assert_complete();
 }
 
+/// As it happens on Unix while another thread starts a process.
+#[test]
+fn lock_is_released_even_if_its_file_is_still_open_elsewhere() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::new(directory.path());
+    let lock = store.lock(&model()).unwrap();
+    let _shared = lock.0.try_clone().unwrap();
+    assert!(matches!(store.lock(&model()), Err(Error::Busy)));
+    drop(lock);
+    assert!(store.lock(&model()).is_ok());
+}
+
 /// A server whose certificate is trusted only by the returned fixture.
 fn https(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Fixture {
     let issued = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
